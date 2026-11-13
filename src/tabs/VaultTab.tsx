@@ -11,6 +11,7 @@ import {
 } from "../api";
 import { AppSelect } from "../components/AppSelect";
 import { formatCountdown } from "../format";
+import { IconArrowRight } from "../icons";
 
 const LIVE_LOG_LINES = 12;
 
@@ -416,8 +417,10 @@ export function VaultTab() {
                   {r.ok ? "ok" : "failed"}
                 </span>
                 <span>{new Date(r.at * 1000).toLocaleString()}</span>
-                <span className="truncate font-mono">
-                  {r.source} → {r.remote}
+                <span className="flex min-w-0 items-center gap-1 truncate font-mono">
+                  <span className="truncate">{r.source}</span>
+                  <IconArrowRight size={11} className="shrink-0 text-mut/60" />
+                  <span className="truncate">{r.remote}</span>
                 </span>
               </li>
             ))}

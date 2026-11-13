@@ -18,11 +18,20 @@ const HISTORY_LEN = 60; // ~4 min at the 4 s poll
 
 function CairnMark() {
   return (
-    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden className="shrink-0">
-      <rect width="26" height="26" rx="7" fill="#F2F5FA" stroke="#0d1420" strokeOpacity="0.12" />
-      <rect x="8.9" y="5.5" width="8.2" height="3.1" rx="1.4" fill="#f4a940" />
-      <rect x="7.1" y="10.1" width="11.8" height="3.5" rx="1.6" fill="#5480ee" />
-      <rect x="5.5" y="15" width="15" height="3.9" rx="1.8" fill="#2ec98b" />
+    <svg width="26" height="26" viewBox="0 0 48 48" aria-hidden className="shrink-0">
+      <rect
+        x="1.5"
+        y="1.5"
+        width="45"
+        height="45"
+        rx="11"
+        fill="#F2F5FA"
+        stroke="#0d1420"
+        strokeOpacity="0.14"
+      />
+      <rect x="14" y="8.5" width="20" height="8.5" rx="4" fill="#f4a940" />
+      <rect x="10.5" y="18" width="27" height="8.5" rx="4" fill="#5480ee" />
+      <rect x="7" y="27.5" width="34" height="10" rx="4.5" fill="#2ec98b" />
     </svg>
   );
 }

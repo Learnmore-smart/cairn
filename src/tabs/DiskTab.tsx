@@ -9,6 +9,7 @@ import {
 } from "../api";
 import { AppSelect } from "../components/AppSelect";
 import { formatAgo, formatBytes, formatDurationMs, formatPercent } from "../format";
+import { IconBack, IconChevron, IconFile, IconFolder, IconScan } from "../icons";
 import { layoutTreemap } from "../treemap";
 
 const KIND_LABEL: Record<string, string> = {
@@ -123,6 +124,8 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
   const unlisten = useRef<(() => void) | null>(null);
   const sessionCache = useRef(new Map<string, ScanResult>());
   const scanRootRef = useRef("");
+  const runRef = useRef<(target: string) => void>(() => {});
+  const scanningRef = useRef(false);
 
   useEffect(
     () => () => {
@@ -141,6 +144,8 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
 
   // Restore the last picture for this root — session memory first,
   // then the persisted `cairn-last-scan.json` — before any re-walk.
+  // A drilled crumb that was never walked scans itself so the trail
+  // always lands somewhere real; the drive root itself stays manual.
   useEffect(() => {
     if (!scanRoot) return;
     const hit = sessionCache.current.get(scanRoot);
@@ -155,20 +160,24 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
     void api
       .scanLast(scanRoot)
       .then((s) => {
-        if (!dead && s && s.result.root === scanRoot) {
+        if (dead) return;
+        if (s && s.result.root === scanRoot) {
           setResult(s.result);
           setSavedAt(s.savedAt);
+        } else if (crumbs.length > 0 && !scanningRef.current) {
+          runRef.current(scanRoot);
         }
       })
       .catch(() => {});
     return () => {
       dead = true;
     };
-  }, [scanRoot]);
+  }, [scanRoot, crumbs.length]);
 
   const run = (target: string) => {
     if (!target || scanning) return;
     setScanning(true);
+    scanningRef.current = true;
     setError(null);
     setProgress(null);
     void onScanProgress(setProgress).then((f) => {
@@ -187,13 +196,19 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
       .catch((e: unknown) => setError(String(e)))
       .finally(() => {
         setScanning(false);
+        scanningRef.current = false;
         setProgress(null);
       });
   };
+  runRef.current = run;
 
   const drill = (c: ScanChild) => {
     if (!c.isDir) return;
-    setCrumbs((prev) => [...prev, c.path]);
+    // Rebuild the full ancestor chain so the breadcrumb trail is accurate
+    // even when jumping straight into a deep dev-cache path.
+    const parts = c.path.split("\\").filter(Boolean);
+    const chain = parts.slice(1).map((_, i) => parts.slice(0, i + 2).join("\\"));
+    setCrumbs(chain);
     run(c.path);
   };
 
@@ -202,9 +217,65 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
     setCrumbs((prev) => prev.slice(0, -1));
   };
 
+  const goTo = (depth: number) => {
+    // depth -1 = drive root, otherwise keep the first `depth + 1` crumbs.
+    setCrumbs((prev) => prev.slice(0, depth + 1));
+  };
+
+  const seg = (path: string) => path.split("\\").filter(Boolean).pop() ?? path;
+
   return (
     <div className="space-y-6 p-6">
       <section className="flex flex-wrap items-end gap-3 rounded-xl border border-edge bg-panel p-4">
+        <nav
+          aria-label="Location"
+          className="flex min-w-0 basis-full items-center gap-0.5 text-[13px]"
+        >
+          <button
+            onClick={pop}
+            disabled={crumbs.length === 0}
+            title="Back one level"
+            aria-label="Back one level"
+            className="mr-1 rounded-md p-1.5 text-mut transition-colors hover:bg-raise hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-mut"
+          >
+            <IconBack size={15} />
+          </button>
+          {crumbs.length === 0 ? (
+            <span aria-current="location" className="rounded-md px-2 py-1 font-semibold text-fg">
+              {driveRoot}
+            </span>
+          ) : (
+            <button
+              onClick={() => goTo(-1)}
+              className="rounded-md px-2 py-1 font-medium text-mut transition-colors hover:bg-raise hover:text-fg"
+            >
+              {driveRoot}
+            </button>
+          )}
+          {crumbs.map((c, i) => {
+            const last = i === crumbs.length - 1;
+            return (
+              <span key={c} className="flex min-w-0 items-center">
+                <IconChevron size={13} className="mx-0.5 shrink-0 text-mut/40" />
+                {last ? (
+                  <span
+                    aria-current="location"
+                    className="truncate rounded-md px-2 py-1 font-semibold text-fg"
+                  >
+                    {seg(c)}
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => goTo(i)}
+                    className="truncate rounded-md px-2 py-1 font-medium text-mut transition-colors hover:bg-raise hover:text-fg"
+                  >
+                    {seg(c)}
+                  </button>
+                )}
+              </span>
+            );
+          })}
+        </nav>
         <label className="flex flex-col gap-1 text-[12px] text-mut">
           Scan target
           <AppSelect
@@ -218,26 +289,17 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
               setRoot(v);
               setCrumbs([]);
             }}
-            disabled={crumbs.length > 0}
             ariaLabel="Scan target"
           />
         </label>
         <button
           onClick={() => run(scanRoot)}
           disabled={scanning || !scanRoot}
-          className="rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink transition-opacity disabled:opacity-40"
+          className="flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink transition-opacity disabled:opacity-40"
         >
+          <IconScan size={14} />
           {scanning ? "Scanning…" : "Scan"}
         </button>
-        {crumbs.length > 0 ? (
-          <button
-            className="rounded-md border border-edge bg-raise px-3 py-2 text-[13px] text-mut hover:text-fg disabled:opacity-40"
-            disabled={scanning}
-            onClick={pop}
-          >
-            ↑ {scanRoot}
-          </button>
-        ) : null}
         {scanning ? (
           <span className="text-[12px] text-mut">
             {progress
@@ -277,8 +339,7 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
         <>
           <section className="rounded-xl border border-edge bg-panel">
             <h2 className="border-b border-edge px-4 py-3 text-[13px] font-semibold text-mut">
-              TREEMAP — {result.root}{" "}
-              <span className="font-normal text-mut/70">click a folder to drill in</span>
+              TREEMAP <span className="font-normal text-mut/70">— click a folder to drill in</span>
             </h2>
             <div className="p-3">
               <Treemap children={result.children} onDrill={drill} />
@@ -293,11 +354,16 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
               {result.children.slice(0, 30).map((c) => (
                 <li key={c.path} className="flex items-center gap-3 py-1">
                   <button
-                    className={`w-56 truncate text-left font-mono text-[12.5px] ${c.isDir ? "text-fg hover:text-accent" : "text-mut"}`}
+                    className={`flex w-56 items-center gap-1.5 truncate text-left font-mono text-[12.5px] ${c.isDir ? "text-fg hover:text-accent" : "text-mut"}`}
                     title={c.isDir ? `${c.path} — click to drill in` : c.path}
                     onClick={() => c.isDir && drill(c)}
                   >
-                    {c.isDir ? "▸" : "·"} {c.name}
+                    {c.isDir ? (
+                      <IconFolder size={13} className="shrink-0 text-accent/80" />
+                    ) : (
+                      <IconFile size={13} className="shrink-0 text-mut/60" />
+                    )}
+                    <span className="truncate">{c.name}</span>
                   </button>
                   <div className="h-4 flex-1 overflow-hidden rounded bg-raise">
                     <div
