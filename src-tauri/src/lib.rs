@@ -319,7 +319,11 @@ fn vault_unlock(
     minutes: Option<u64>,
 ) -> Result<vault::VaultEntry, String> {
     // Free tier unlocks indefinitely — the timed auto-relock is Pro.
-    let minutes = if PRO { Some(minutes.unwrap_or(5).clamp(1, 120)) } else { None };
+    let minutes = if PRO {
+        Some(minutes.unwrap_or(5).clamp(1, 120))
+    } else {
+        None
+    };
     let p = PathBuf::from(&path);
     let mut s = state.vault.lock().unwrap();
     vault::unlock(&p, &s.user)?;
