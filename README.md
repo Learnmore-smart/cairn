@@ -31,9 +31,9 @@ afford to lose at the NTFS level.
 
 ## Free vs Pro
 
-Cairn is open-core. This repository builds the **free** edition; the
-Pro surfaces stay in the same codebase behind the `pro` Cargo feature
-(MIT licensed, auditable — the paid binary just compiles the flag).
+Cairn is open-core. This repository builds the **free** edition — the
+Pro features (watchdog, cloud backup, timed unlock) live in a separate
+private repository and are not present here in any form.
 
 | | **Free** (this repo) | **Pro** — one-time unlock |
 | --- | --- | --- |
@@ -47,9 +47,10 @@ Pro surfaces stay in the same codebase behind the `pro` Cargo feature
 | Orphan-asset radar | — | ✔ |
 | Timed growth alerts | — | ✔ |
 
-Free builds show the Pro sections as locked cards with an upgrade link —
-the enforcement is real: `vault_add` caps at 2, `watchdog_start` and
-`backup_run` refuse, and the watchdog never re-arms on restart.
+Free builds show the Pro sections as locked cards with an upgrade link.
+The enforcement isn't a flag you can bypass: the free binary contains
+no watchdog or backup code at all — those commands don't exist here,
+so there's nothing to patch, spoof, or locally enable.
 
 Pro is a **one-time purchase, runs fully local** — no accounts, no
 servers on our side. "Cloud backup" means *your own* cloud: you connect
@@ -80,9 +81,7 @@ pnpm test          # vitest + cargo test
 pnpm icons         # regenerate src-tauri/icons from the brand SVGs
 ```
 
-Default builds compile the **free** edition. Append `--features pro` to
-`tauri dev`/`tauri build` (or `cargo test --features pro`) to exercise
-the Pro surfaces locally.
+This repo builds the **free** edition only.
 
 > pnpm users: if `@tailwindcss/oxide`'s postinstall is blocked, approve it
 > with `pnpm approve-builds` — its native binaries ride in optional

@@ -1,18 +1,14 @@
-mod backup;
 mod disk_scan;
 mod monitor;
+#[cfg(feature = "pro")]
+mod pro;
 mod vault;
-mod watchdog;
 
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
-    },
-    thread,
+    sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use sysinfo::{Disks, System};
@@ -23,13 +19,10 @@ use tauri::{
     AppHandle, Emitter, Manager, State, WindowEvent,
 };
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_notification::NotificationExt;
 
 const MAIN_WINDOW: &str = "main";
 const MAIN_TRAY: &str = "main";
 const VAULT_FILE: &str = "cairn-vault.json";
-const WATCH_FILE: &str = "cairn-watchdog.json";
-const HISTORY_FILE: &str = "cairn-backups.json";
 const SCAN_FILE: &str = "cairn-last-scan.json";
 /// Open-core split — compile-time edition flag (`--features pro`).
 const PRO: bool = cfg!(feature = "pro");
@@ -82,41 +75,16 @@ struct VaultShared {
     user: String,
 }
 
-struct WatchShared {
-    guard: Option<watchdog::WatchGuard>,
-    stop: Option<Arc<AtomicBool>>,
-    join: Option<thread::JoinHandle<()>>,
-    /// Where the running/intended config is persisted.
-    persist: Option<PathBuf>,
-    /// Paths the watchdog is meant to cover — restored after restarts.
-    intended: Vec<String>,
-}
-
-/// Burst counters live outside `WatchShared` so the watcher thread never has
-/// to lock the same mutex `watchdog_stop` holds while joining it.
-struct WatchStats {
-    bursts: u64,
-    last_burst_at: Option<u64>,
-}
-
 pub struct AppState {
     sys: Mutex<System>,
     vault: Mutex<VaultShared>,
-    watch: Mutex<WatchShared>,
-    stats: Mutex<WatchStats>,
-    /// App data dir — home of vault/watchdog/backup-history JSON files.
+    /// App data dir — home of vault/scan-history JSON files.
     data_dir: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct VaultFileEntry {
     path: String,
-}
-
-#[derive(Serialize, Deserialize, Default)]
-struct WatchFile {
-    running: bool,
-    paths: Vec<String>,
 }
 
 fn save_vault(shared: &VaultShared) {
@@ -132,20 +100,6 @@ fn save_vault(shared: &VaultShared) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(&entries) {
-        let _ = std::fs::write(file, json);
-    }
-}
-
-fn save_watch(shared: &WatchShared) {
-    let Some(file) = &shared.persist else { return };
-    let record = WatchFile {
-        running: shared.guard.is_some(),
-        paths: shared.intended.clone(),
-    };
-    if let Some(parent) = file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(&record) {
         let _ = std::fs::write(file, json);
     }
 }
@@ -338,286 +292,12 @@ fn vault_unlock(
         e.clone()
     };
 
-    if let Some(minutes) = minutes {
-        let app2 = app.clone();
-        let p2 = p.clone();
-        let key2 = key.clone();
-        let handle = tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
-            let user = vault::current_user();
-            let _ = vault::lock(&p2, &user);
-            let st = app2.state::<AppState>();
-            let mut s = st.vault.lock().unwrap();
-            if let Ok(e) = find_entry(&mut s, &key2) {
-                e.locked = true;
-                e.unlock_at = None;
-            }
-            s.relock.remove(&key2);
-        });
-        s.relock.insert(key, handle);
+    let _ = &app; // the handle is only needed by the Pro relock timer
+    #[cfg(feature = "pro")]
+    if let Some(m) = minutes {
+        pro::commands::schedule_relock(&app, &mut s, key, p.clone(), m);
     }
     Ok(entry)
-}
-
-// ---------- watchdog ----------
-
-fn watch_status(s: &WatchShared, stats: &WatchStats) -> watchdog::WatchdogStatus {
-    watchdog::WatchdogStatus {
-        running: s.guard.is_some(),
-        watched_paths: s
-            .guard
-            .as_ref()
-            .map(|g| g.paths.clone())
-            .unwrap_or_default(),
-        burst_count: stats.bursts,
-        last_burst_at: stats.last_burst_at,
-    }
-}
-
-fn stop_watch(s: &mut WatchShared) {
-    s.guard = None; // dropping the watcher unregisters all paths
-    if let Some(flag) = &s.stop {
-        flag.store(true, Ordering::SeqCst);
-    }
-    s.stop = None;
-    if let Some(join) = s.join.take() {
-        let _ = join.join();
-    }
-}
-
-/// Starts the guard + detector thread over `dirs`. Caller owns persistence —
-/// `WatchShared.intended` must already hold the path list.
-fn start_watch(app: &AppHandle, state: &AppState, mut dirs: Vec<PathBuf>) -> Result<(), String> {
-    {
-        let mut s = state.watch.lock().unwrap();
-        stop_watch(&mut s);
-    }
-    // Vault folders always ride the watchdog — protection shouldn't depend
-    // on the user remembering to list them twice.
-    let vault_paths: Vec<PathBuf> = state
-        .vault
-        .lock()
-        .unwrap()
-        .entries
-        .iter()
-        .map(|e| PathBuf::from(&e.path))
-        .filter(|p| p.is_dir())
-        .collect();
-    for vp in vault_paths {
-        if !dirs.iter().any(|d| norm(d) == norm(&vp)) {
-            dirs.push(vp);
-        }
-    }
-
-    let (tx, rx) = mpsc::channel::<notify::Event>();
-    let guard = watchdog::start(&dirs, move |event| {
-        let _ = tx.send(event);
-    })?;
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_flag = stop.clone();
-    let app2 = app.clone();
-    let join = thread::spawn(move || {
-        let mut detector = watchdog::BurstDetector::new();
-        loop {
-            if stop_flag.load(Ordering::SeqCst) {
-                break;
-            }
-            match rx.recv_timeout(Duration::from_millis(300)) {
-                Ok(event) => {
-                    if !watchdog::is_delete_event(&event) {
-                        continue;
-                    }
-                    if let Some(count) = detector.record(Instant::now()) {
-                        let st = app2.state::<AppState>();
-                        let at = {
-                            let mut stats = st.stats.lock().unwrap();
-                            stats.bursts += 1;
-                            stats.last_burst_at = Some(now_secs());
-                            stats.last_burst_at
-                        };
-                        // Emergency: slam every vault folder shut.
-                        let vault_paths: Vec<PathBuf> = {
-                            let s = st.vault.lock().unwrap();
-                            s.entries.iter().map(|e| PathBuf::from(&e.path)).collect()
-                        };
-                        let user = vault::current_user();
-                        for p in &vault_paths {
-                            let _ = vault::lock(p, &user);
-                        }
-                        {
-                            let mut s = st.vault.lock().unwrap();
-                            for e in s.entries.iter_mut() {
-                                e.locked = true;
-                                e.unlock_at = None;
-                            }
-                        }
-                        // Top-priority alert — works even with the window hidden.
-                        let secs = watchdog::BURST_WINDOW.as_secs();
-                        let _ = app2
-                            .notification()
-                            .builder()
-                            .title("Cairn — delete burst blocked")
-                            .body(format!(
-                                "{count} files removed inside {secs}s — vault folders re-locked."
-                            ))
-                            .show();
-                        let _ = app2.emit(
-                            "cairn://delete-burst",
-                            watchdog::DeleteBurst {
-                                count,
-                                window_secs: secs,
-                                at: at.unwrap_or_else(now_secs),
-                            },
-                        );
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
-    });
-
-    let mut s = state.watch.lock().unwrap();
-    s.guard = Some(guard);
-    s.stop = Some(stop);
-    s.join = Some(join);
-    Ok(())
-}
-
-#[tauri::command]
-fn watchdog_status(state: State<AppState>) -> watchdog::WatchdogStatus {
-    let s = state.watch.lock().unwrap();
-    let stats = state.stats.lock().unwrap();
-    watch_status(&s, &stats)
-}
-
-#[tauri::command]
-fn watchdog_stop(state: State<AppState>) -> watchdog::WatchdogStatus {
-    let mut s = state.watch.lock().unwrap();
-    stop_watch(&mut s);
-    s.intended.clear();
-    save_watch(&s);
-    let stats = state.stats.lock().unwrap();
-    watch_status(&s, &stats)
-}
-
-#[tauri::command]
-fn watchdog_start(
-    app: AppHandle,
-    state: State<AppState>,
-    paths: Vec<String>,
-) -> Result<watchdog::WatchdogStatus, String> {
-    if !PRO {
-        return Err("the delete watchdog is a Cairn Pro feature".into());
-    }
-    let dirs: Vec<PathBuf> = paths
-        .iter()
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .collect();
-    // start_watch folds in every vault folder — `dirs` may be empty here
-    // only if both lists are empty.
-    if dirs.is_empty() {
-        return Err("no existing directories to watch".into());
-    }
-    {
-        let mut s = state.watch.lock().unwrap();
-        s.intended = dirs
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-    }
-    start_watch(&app, &state, dirs)?;
-    let s = state.watch.lock().unwrap();
-    save_watch(&s);
-    let stats = state.stats.lock().unwrap();
-    Ok(watch_status(&s, &stats))
-}
-
-#[tauri::command]
-fn watchdog_unwatch(
-    state: State<AppState>,
-    path: String,
-) -> Result<watchdog::WatchdogStatus, String> {
-    let mut s = state.watch.lock().unwrap();
-    let p = PathBuf::from(&path);
-    let key = norm(&p);
-    if let Some(g) = s.guard.as_mut() {
-        g.unwatch(&p)?;
-    }
-    s.intended.retain(|i| norm(Path::new(i)) != key);
-    save_watch(&s);
-    let stats = state.stats.lock().unwrap();
-    Ok(watch_status(&s, &stats))
-}
-
-// ---------- backup ----------
-
-#[tauri::command]
-fn backup_check() -> backup::BackupCheck {
-    backup::check()
-}
-
-#[tauri::command]
-async fn backup_remotes() -> Vec<String> {
-    tauri::async_runtime::spawn_blocking(backup::remotes)
-        .await
-        .unwrap_or_default()
-}
-
-#[tauri::command]
-async fn backup_run(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    source: String,
-    remote: String,
-) -> Result<backup::BackupResult, String> {
-    if !PRO {
-        return Err("one-way cloud backup is a Cairn Pro feature".into());
-    }
-    let app2 = app.clone();
-    let src = source.clone();
-    let rem = remote.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        backup::run(&source, &remote, |line| {
-            let _ = app2.emit("cairn://backup-line", line);
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    let file = state
-        .data_dir
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|d| d.join(HISTORY_FILE));
-    if let Some(file) = file {
-        backup::append_history(
-            &file,
-            backup::BackupRecord {
-                at: now_secs(),
-                source: src,
-                remote: rem,
-                ok: res.ok,
-                tail: res.log.clone(),
-            },
-        );
-    }
-    let _ = app.emit("cairn://backup-done", res.ok);
-    Ok(res)
-}
-
-#[tauri::command]
-fn backup_history(state: State<AppState>) -> Vec<backup::BackupRecord> {
-    state
-        .data_dir
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|d| backup::load_history(&d.join(HISTORY_FILE)))
-        .unwrap_or_default()
 }
 
 // ---------- autostart ----------
@@ -650,7 +330,7 @@ fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
 // ---------- app ----------
 
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
                 let _ = w.show();
@@ -671,44 +351,63 @@ pub fn run() {
                 relock: HashMap::new(),
                 user: vault::current_user(),
             }),
-            watch: Mutex::new(WatchShared {
-                guard: None,
-                stop: None,
-                join: None,
-                persist: None,
-                intended: Vec::new(),
-            }),
-            stats: Mutex::new(WatchStats {
-                bursts: 0,
-                last_burst_at: None,
-            }),
             data_dir: Mutex::new(None),
+        });
+    // Pro managed state (watchdog runtime) only exists in Pro builds —
+    // free builds never register it.
+    #[cfg(feature = "pro")]
+    let builder = builder.manage(pro::commands::ProState::default());
+    builder
+        .invoke_handler({
+            #[cfg(feature = "pro")]
+            {
+                tauri::generate_handler![
+                    system_snapshot,
+                    kill_processes,
+                    scan_directory,
+                    scan_last,
+                    vault_list,
+                    vault_add,
+                    vault_remove,
+                    vault_lock,
+                    vault_lock_all,
+                    vault_open,
+                    vault_unlock,
+                    pro::commands::watchdog_start,
+                    pro::commands::watchdog_stop,
+                    pro::commands::watchdog_status,
+                    pro::commands::watchdog_unwatch,
+                    pro::commands::backup_check,
+                    pro::commands::backup_remotes,
+                    pro::commands::backup_run,
+                    pro::commands::backup_history,
+                    autostart_enabled,
+                    autostart_set,
+                    app_caps,
+                    open_url,
+                ]
+            }
+            #[cfg(not(feature = "pro"))]
+            {
+                tauri::generate_handler![
+                    system_snapshot,
+                    kill_processes,
+                    scan_directory,
+                    scan_last,
+                    vault_list,
+                    vault_add,
+                    vault_remove,
+                    vault_lock,
+                    vault_lock_all,
+                    vault_open,
+                    vault_unlock,
+                    autostart_enabled,
+                    autostart_set,
+                    app_caps,
+                    open_url,
+                ]
+            }
         })
-        .invoke_handler(tauri::generate_handler![
-            system_snapshot,
-            kill_processes,
-            scan_directory,
-            scan_last,
-            vault_list,
-            vault_add,
-            vault_remove,
-            vault_lock,
-            vault_lock_all,
-            vault_open,
-            vault_unlock,
-            watchdog_start,
-            watchdog_stop,
-            watchdog_status,
-            watchdog_unwatch,
-            backup_check,
-            backup_remotes,
-            backup_run,
-            backup_history,
-            autostart_enabled,
-            autostart_set,
-            app_caps,
-            open_url,
-        ])
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {
                 let st = app.state::<AppState>();
@@ -737,32 +436,9 @@ pub fn run() {
                     }
                 }
 
-                // A running watchdog stays armed across restarts.
-                let watch_file = dir.join(WATCH_FILE);
-                let saved: Option<WatchFile> = std::fs::read_to_string(&watch_file)
-                    .ok()
-                    .and_then(|json| serde_json::from_str(&json).ok());
-                let mut to_start: Vec<PathBuf> = Vec::new();
-                {
-                    let mut s = st.watch.lock().unwrap();
-                    s.persist = Some(watch_file);
-                    if let Some(w) = saved {
-                        s.intended = w.paths;
-                        if w.running {
-                            to_start = s
-                                .intended
-                                .iter()
-                                .map(PathBuf::from)
-                                .filter(|p| p.is_dir())
-                                .collect();
-                        }
-                    }
-                }
-                // The watchdog is Pro — a free build never re-arms it,
-                // even if a config file left by a Pro build exists.
-                if PRO && !to_start.is_empty() {
-                    let _ = start_watch(app.handle(), &st, to_start);
-                }
+                // A running watchdog stays armed across restarts (Pro).
+                #[cfg(feature = "pro")]
+                pro::commands::rearm(app.handle(), &dir);
             }
 
             let menu = Menu::with_items(

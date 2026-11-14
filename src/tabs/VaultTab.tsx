@@ -1,20 +1,10 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  api,
-  onBackupLine,
-  type AppCaps,
-  type BackupCheck,
-  type BackupRecord,
-  type BackupResult,
-  type VaultEntry,
-  type WatchdogStatus,
-} from "../api";
-import { AppSelect } from "../components/AppSelect";
+import { useCallback, useEffect, useState } from "react";
+import { api, type AppCaps, type VaultEntry } from "../api";
+import { Section } from "../components/Section";
 import { formatCountdown } from "../format";
-import { IconArrowRight } from "../icons";
+import * as pro from "../pro-sections";
 
-const LIVE_LOG_LINES = 12;
 const PRO_URL = "https://cairn.supastack.dev";
 
 /** Locked-feature card shown in free builds — the upgrade funnel. */
@@ -46,65 +36,26 @@ function ProGate({ title, points }: { title: string; points: string[] }) {
   );
 }
 
-function Section({
-  title,
-  hint,
-  action,
-  children,
-}: {
-  title: string;
-  hint?: string;
-  action?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="rounded-xl border border-edge bg-panel">
-      <div className="flex items-center justify-between gap-3 border-b border-edge px-4 py-3">
-        <div>
-          <h2 className="text-[13px] font-semibold text-mut">{title}</h2>
-          {hint ? <p className="mt-0.5 text-[12px] text-mut/80">{hint}</p> : null}
-        </div>
-        {action}
-      </div>
-      <div className="p-4">{children}</div>
-    </section>
-  );
-}
-
 export function VaultTab() {
   const [caps, setCaps] = useState<AppCaps | null>(null);
   const [entries, setEntries] = useState<VaultEntry[]>([]);
   const [pathInput, setPathInput] = useState("");
-  const [watch, setWatch] = useState<WatchdogStatus | null>(null);
-  const [watchInput, setWatchInput] = useState("");
-  const [backup, setBackup] = useState<BackupCheck | null>(null);
-  const [remotes, setRemotes] = useState<string[] | null>(null);
-  const [remoteName, setRemoteName] = useState("");
-  const [remotePath, setRemotePath] = useState("cairn-backup");
-  const [remoteText, setRemoteText] = useState("gdrive:cairn-backup");
-  const [source, setSource] = useState("");
-  const [backupLog, setBackupLog] = useState<BackupResult | null>(null);
-  const [liveLines, setLiveLines] = useState<string[]>([]);
-  const [history, setHistory] = useState<BackupRecord[]>([]);
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const unlistenBackup = useRef<(() => void) | null>(null);
   // While caps load we render as free — never flash Pro UI in a free build.
-  const pro = caps?.pro === true;
+  // The barrel resolves to real components only when vault-pro/ sources
+  // exist (Pro build in the private repo); the OSS export stubs them to null.
+  const WatchdogSection = pro.WatchdogSection;
+  const BackupSection = pro.BackupSection;
+  const showPro = caps?.pro === true;
 
   const refresh = useCallback(() => {
     api
       .vaultList()
       .then(setEntries)
       .catch(() => {});
-    if (pro) {
-      api
-        .watchdogStatus()
-        .then(setWatch)
-        .catch(() => {});
-    }
-  }, [pro]);
+  }, []);
 
   useEffect(() => {
     void api
@@ -119,32 +70,12 @@ export function VaultTab() {
 
   useEffect(() => {
     refresh();
-    if (pro) {
-      api
-        .backupCheck()
-        .then(setBackup)
-        .catch(() => setBackup({ found: false, version: null }));
-      api
-        .backupRemotes()
-        .then((list) => {
-          setRemotes(list);
-          if (list.length > 0) setRemoteName((cur) => cur || list[0]!);
-        })
-        .catch(() => setRemotes([]));
-      api
-        .backupHistory()
-        .then(setHistory)
-        .catch(() => {});
-    }
     const t = setInterval(() => {
       setNow(Date.now());
       refresh();
     }, 5000);
-    return () => {
-      clearInterval(t);
-      unlistenBackup.current?.();
-    };
-  }, [refresh, pro]);
+    return () => clearInterval(t);
+  }, [refresh]);
 
   const addPath = async () => {
     const p = pathInput.trim();
@@ -166,31 +97,6 @@ export function VaultTab() {
     } finally {
       setBusy(null);
     }
-  };
-
-  const effectiveRemote =
-    remotes && remotes.length > 0 ? `${remoteName}${remotePath.trim()}` : remoteText.trim();
-
-  const runBackup = () =>
-    act("bk", async () => {
-      setLiveLines([]);
-      unlistenBackup.current?.();
-      unlistenBackup.current = await onBackupLine((line) =>
-        setLiveLines((prev) => [...prev.slice(-(LIVE_LOG_LINES - 1)), line]),
-      );
-      try {
-        const result = await api.backupRun(source.trim(), effectiveRemote);
-        setBackupLog(result);
-      } finally {
-        setHistory(await api.backupHistory());
-      }
-    });
-
-  const watchPaths = () => {
-    const paths = new Set(watch?.watchedPaths ?? []);
-    const v = watchInput.trim();
-    if (v) paths.add(v);
-    return [...paths];
   };
 
   return (
@@ -290,7 +196,7 @@ export function VaultTab() {
                       disabled={busy === e.path}
                       onClick={() => void act(e.path, () => api.vaultUnlock(e.path, 5))}
                     >
-                      {pro ? "Unlock 5 min" : "Unlock"}
+                      {showPro ? "Unlock 5 min" : "Unlock"}
                     </button>
                   ) : (
                     <button
@@ -321,81 +227,8 @@ export function VaultTab() {
         </ul>
       </Section>
 
-      {pro ? (
-        <Section
-          title="DELETE WATCHDOG"
-          hint="Trips when a watched root loses more than 20 files inside 3 seconds — posts a system alert and re-locks every vault folder instantly. Survives restarts."
-        >
-          <div className="flex items-center gap-3">
-            <span
-              className={`h-2.5 w-2.5 rounded-full ${watch?.running ? "bg-good animate-pulse" : "bg-mut/40"}`}
-            />
-            <span className="text-[13px]">
-              {watch?.running ? `Watching ${watch.watchedPaths.length} root(s)` : "Stopped"}
-            </span>
-            <span className="text-[12px] text-mut">
-              {watch && watch.burstCount > 0
-                ? `${watch.burstCount} burst(s) · last ${watch.lastBurstAt ? new Date(watch.lastBurstAt * 1000).toLocaleTimeString() : "—"}`
-                : "no bursts"}
-            </span>
-            <div className="ml-auto flex gap-2">
-              {watch?.running ? (
-                <button
-                  className="rounded-md border border-edge bg-raise px-3 py-1.5 text-[12.5px] hover:text-fg"
-                  onClick={() => void act("wd", () => api.watchdogStop())}
-                >
-                  Stop
-                </button>
-              ) : (
-                <button
-                  className="rounded-md bg-accent px-3 py-1.5 text-[12.5px] font-semibold text-ink disabled:opacity-40"
-                  disabled={watchPaths().length === 0}
-                  onClick={() => void act("wd", () => api.watchdogStart(watchPaths()))}
-                >
-                  Start
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="mt-3 flex gap-2">
-            <input
-              className="min-w-0 flex-1 rounded-md border border-edge bg-raise px-3 py-2 font-mono text-[12.5px] placeholder:text-mut/60"
-              placeholder="D:\ — root to watch"
-              value={watchInput}
-              onChange={(e) => setWatchInput(e.target.value)}
-            />
-            <button
-              className="rounded-md border border-edge bg-raise px-3 py-2 text-[13px] hover:text-fg"
-              onClick={() => {
-                void open({ directory: true, title: "Root to watch" }).then((picked) => {
-                  if (typeof picked === "string") setWatchInput(picked);
-                });
-              }}
-            >
-              Browse…
-            </button>
-          </div>
-          {(watch?.watchedPaths ?? []).length > 0 ? (
-            <ul className="mt-2 flex flex-wrap gap-1.5">
-              {(watch?.watchedPaths ?? []).map((p) => (
-                <li
-                  key={p}
-                  className="flex items-center gap-1.5 rounded-full border border-edge bg-raise/70 py-0.5 pl-3 pr-1.5"
-                  title={p}
-                >
-                  <span className="max-w-72 truncate font-mono text-[11.5px] text-mut">{p}</span>
-                  <button
-                    className="rounded-full px-1.5 text-[11px] text-mut hover:bg-bad/25 hover:text-bad"
-                    title="Stop watching this root"
-                    onClick={() => void act("wd", () => api.watchdogUnwatch(p))}
-                  >
-                    ×
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </Section>
+      {showPro && WatchdogSection ? (
+        <WatchdogSection />
       ) : (
         <ProGate
           title="DELETE WATCHDOG — kill switch"
@@ -407,114 +240,8 @@ export function VaultTab() {
         />
       )}
 
-      {pro ? (
-        <Section
-          title="CLOUD BACKUP — rclone, one-way"
-          hint="Copy-only sync with a dated archive of replaced files. Nothing is ever deleted on the remote."
-        >
-          <div className="flex items-center gap-2 text-[13px]">
-            <span className={`h-2.5 w-2.5 rounded-full ${backup?.found ? "bg-good" : "bg-bad"}`} />
-            {backup?.found ? (
-              <span className="text-mut">{backup.version}</span>
-            ) : (
-              <span className="text-mut">
-                rclone not found on PATH — install it and configure a remote (e.g. gdrive).
-              </span>
-            )}
-          </div>
-          <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
-            {remotes && remotes.length > 0 ? (
-              <>
-                <label className="flex flex-col gap-1 text-[12px] text-mut">
-                  Cloud remote — add more via `rclone config`
-                  <AppSelect
-                    value={remoteName}
-                    options={remotes.map((r) => ({ value: r, label: r }))}
-                    onChange={setRemoteName}
-                    disabled={busy === "bk"}
-                    ariaLabel="Cloud remote"
-                    minWidth={0}
-                    fullWidth
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-[12px] text-mut">
-                  Folder on the remote
-                  <input
-                    className="rounded-md border border-edge bg-raise px-3 py-2 font-mono text-[12.5px] text-fg"
-                    value={remotePath}
-                    onChange={(e) => setRemotePath(e.target.value)}
-                  />
-                </label>
-              </>
-            ) : (
-              <label className="flex flex-col gap-1 text-[12px] text-mut">
-                Remote target — run `rclone config` to add Google Drive, OneDrive, S3…
-                <input
-                  className="rounded-md border border-edge bg-raise px-3 py-2 font-mono text-[12.5px] text-fg"
-                  value={remoteText}
-                  onChange={(e) => setRemoteText(e.target.value)}
-                />
-              </label>
-            )}
-            <label className="flex flex-col gap-1 text-[12px] text-mut">
-              Local source folder
-              <input
-                className="rounded-md border border-edge bg-raise px-3 py-2 font-mono text-[12.5px] text-fg placeholder:text-mut/60"
-                placeholder="D:\path\to\assets"
-                value={source}
-                onChange={(e) => setSource(e.target.value)}
-              />
-            </label>
-          </div>
-          <div className="mt-3 flex items-center gap-3">
-            <button
-              className="rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink disabled:opacity-40"
-              disabled={!backup?.found || !source.trim() || !effectiveRemote || busy === "bk"}
-              onClick={() => void runBackup()}
-            >
-              {busy === "bk" ? "Backing up…" : "Back up now"}
-            </button>
-            {backupLog ? (
-              <span className={`text-[12px] ${backupLog.ok ? "text-good" : "text-bad"}`}>
-                {backupLog.ok ? "Backup complete" : "Backup failed — see log"}
-              </span>
-            ) : null}
-          </div>
-          {liveLines.length > 0 && busy === "bk" ? (
-            <pre
-              className="mt-2 max-h-36 overflow-y-auto rounded-md border border-edge bg-ink p-3 font-mono text-[11px] leading-relaxed text-mut"
-              aria-live="polite"
-            >
-              {liveLines.join("\n")}
-            </pre>
-          ) : null}
-          {backupLog && !backupLog.ok ? (
-            <pre className="mt-2 max-h-40 overflow-y-auto rounded-md border border-edge bg-ink p-3 font-mono text-[11px] text-mut">
-              {backupLog.log}
-            </pre>
-          ) : null}
-          {history.length > 0 ? (
-            <ul className="mt-3 space-y-1 border-t border-edge/60 pt-3">
-              {history.slice(0, 5).map((r, i) => (
-                <li
-                  key={i}
-                  className="flex items-center gap-2 text-[11.5px] text-mut"
-                  title={r.tail}
-                >
-                  <span className={`font-semibold ${r.ok ? "text-good" : "text-bad"}`}>
-                    {r.ok ? "ok" : "failed"}
-                  </span>
-                  <span>{new Date(r.at * 1000).toLocaleString()}</span>
-                  <span className="flex min-w-0 items-center gap-1 truncate font-mono">
-                    <span className="truncate">{r.source}</span>
-                    <IconArrowRight size={11} className="shrink-0 text-mut/60" />
-                    <span className="truncate">{r.remote}</span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </Section>
+      {showPro && BackupSection ? (
+        <BackupSection />
       ) : (
         <ProGate
           title="CLOUD BACKUP — BYOC one-way"
