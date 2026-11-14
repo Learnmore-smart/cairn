@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   onBackupLine,
+  type AppCaps,
   type BackupCheck,
   type BackupRecord,
   type BackupResult,
@@ -14,6 +15,36 @@ import { formatCountdown } from "../format";
 import { IconArrowRight } from "../icons";
 
 const LIVE_LOG_LINES = 12;
+const PRO_URL = "https://cairn.supastack.dev";
+
+/** Locked-feature card shown in free builds — the upgrade funnel. */
+function ProGate({ title, points }: { title: string; points: string[] }) {
+  return (
+    <section className="rounded-xl border border-dashed border-accent/40 bg-accent/[0.04]">
+      <div className="flex items-center justify-between gap-3 border-b border-accent/20 px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-fg">
+          {title}{" "}
+          <span className="ml-1 rounded bg-accent/15 px-1.5 py-0.5 align-middle text-[10.5px] font-semibold tracking-wide text-accent">
+            PRO
+          </span>
+        </h2>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-4 p-4">
+        <ul className="space-y-1.5 text-[12.5px] leading-relaxed text-mut">
+          {points.map((p) => (
+            <li key={p}>· {p}</li>
+          ))}
+        </ul>
+        <button
+          className="shrink-0 rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink transition-opacity hover:opacity-90"
+          onClick={() => void api.openUrl(PRO_URL).catch(() => {})}
+        >
+          Get Cairn Pro
+        </button>
+      </div>
+    </section>
+  );
+}
 
 function Section({
   title,
@@ -41,6 +72,7 @@ function Section({
 }
 
 export function VaultTab() {
+  const [caps, setCaps] = useState<AppCaps | null>(null);
   const [entries, setEntries] = useState<VaultEntry[]>([]);
   const [pathInput, setPathInput] = useState("");
   const [watch, setWatch] = useState<WatchdogStatus | null>(null);
@@ -58,39 +90,49 @@ export function VaultTab() {
   const [busy, setBusy] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const unlistenBackup = useRef<(() => void) | null>(null);
+  // While caps load we render as free — never flash Pro UI in a free build.
+  const pro = caps?.pro === true;
 
   const refresh = useCallback(() => {
     api
       .vaultList()
       .then(setEntries)
       .catch(() => {});
+    if (pro) {
+      api
+        .watchdogStatus()
+        .then(setWatch)
+        .catch(() => {});
+    }
+  }, [pro]);
+
+  useEffect(() => {
+    void api.appCaps().then(setCaps).catch(() => {});
     api
-      .watchdogStatus()
-      .then(setWatch)
+      .autostartEnabled()
+      .then(setAutostart)
       .catch(() => {});
   }, []);
 
   useEffect(() => {
     refresh();
-    api
-      .backupCheck()
-      .then(setBackup)
-      .catch(() => setBackup({ found: false, version: null }));
-    api
-      .backupRemotes()
-      .then((list) => {
-        setRemotes(list);
-        if (list.length > 0) setRemoteName((cur) => cur || list[0]!);
-      })
-      .catch(() => setRemotes([]));
-    api
-      .backupHistory()
-      .then(setHistory)
-      .catch(() => {});
-    api
-      .autostartEnabled()
-      .then(setAutostart)
-      .catch(() => {});
+    if (pro) {
+      api
+        .backupCheck()
+        .then(setBackup)
+        .catch(() => setBackup({ found: false, version: null }));
+      api
+        .backupRemotes()
+        .then((list) => {
+          setRemotes(list);
+          if (list.length > 0) setRemoteName((cur) => cur || list[0]!);
+        })
+        .catch(() => setRemotes([]));
+      api
+        .backupHistory()
+        .then(setHistory)
+        .catch(() => {});
+    }
     const t = setInterval(() => {
       setNow(Date.now());
       refresh();
@@ -99,7 +141,7 @@ export function VaultTab() {
       clearInterval(t);
       unlistenBackup.current?.();
     };
-  }, [refresh]);
+  }, [refresh, pro]);
 
   const addPath = async () => {
     const p = pathInput.trim();
@@ -152,7 +194,11 @@ export function VaultTab() {
     <div className="space-y-6 p-6">
       <Section
         title="ASSET VAULT — deny-delete ACL"
-        hint="Locked folders refuse deletion at the NTFS level — for Explorer, scripts, WSL and runaway tools alike."
+        hint={
+          caps?.vaultLimit != null
+            ? `Locked folders refuse deletion at the NTFS level — free tier protects up to ${caps.vaultLimit}.`
+            : "Locked folders refuse deletion at the NTFS level — for Explorer, scripts, WSL and runaway tools alike."
+        }
         action={
           <button
             className="rounded-md border border-bad/50 bg-bad/10 px-3 py-1.5 text-[12.5px] font-semibold text-bad hover:bg-bad/20 disabled:opacity-40"
@@ -180,12 +226,36 @@ export function VaultTab() {
           </button>
           <button
             className="rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink disabled:opacity-40"
-            disabled={!pathInput.trim()}
+            disabled={
+              !pathInput.trim() ||
+              (caps?.vaultLimit != null && entries.length >= caps.vaultLimit)
+            }
+            title={
+              caps?.vaultLimit != null && entries.length >= caps.vaultLimit
+                ? `Free tier protects ${caps.vaultLimit} folders — Cairn Pro removes the limit`
+                : undefined
+            }
             onClick={() => void addPath()}
           >
             Protect
           </button>
         </div>
+        {caps?.vaultLimit != null ? (
+          <p className="mt-1.5 text-[11.5px] text-mut/80">
+            {entries.length}/{caps.vaultLimit} folders used{" "}
+            {entries.length >= caps.vaultLimit ? (
+              <>
+                —{" "}
+                <button
+                  className="text-accent hover:underline"
+                  onClick={() => void api.openUrl(PRO_URL).catch(() => {})}
+                >
+                  Pro removes the limit
+                </button>
+              </>
+            ) : null}
+          </p>
+        ) : null}
 
         <ul className="mt-3 space-y-2">
           {entries.length === 0 ? (
@@ -218,7 +288,7 @@ export function VaultTab() {
                       disabled={busy === e.path}
                       onClick={() => void act(e.path, () => api.vaultUnlock(e.path, 5))}
                     >
-                      Unlock 5 min
+                      {pro ? "Unlock 5 min" : "Unlock"}
                     </button>
                   ) : (
                     <button
@@ -249,6 +319,7 @@ export function VaultTab() {
         </ul>
       </Section>
 
+      {pro ? (
       <Section
         title="DELETE WATCHDOG"
         hint="Trips when a watched root loses more than 20 files inside 3 seconds — posts a system alert and re-locks every vault folder instantly. Survives restarts."
@@ -323,7 +394,18 @@ export function VaultTab() {
           </ul>
         ) : null}
       </Section>
+      ) : (
+        <ProGate
+          title="DELETE WATCHDOG — kill switch"
+          points={[
+            "Trips when a watched root loses 20+ files inside 3 seconds.",
+            "Posts a system alert, re-locks every vault folder instantly.",
+            "Suspends the runaway script before it can finish emptying the drive.",
+          ]}
+        />
+      )}
 
+      {pro ? (
       <Section
         title="CLOUD BACKUP — rclone, one-way"
         hint="Copy-only sync with a dated archive of replaced files. Nothing is ever deleted on the remote."
@@ -427,6 +509,16 @@ export function VaultTab() {
           </ul>
         ) : null}
       </Section>
+      ) : (
+        <ProGate
+          title="CLOUD BACKUP — BYOC one-way"
+          points={[
+            "Copy-only sync to your own Google Drive / OneDrive / S3 / R2 / USB drive.",
+            "Never mirrors deletions to the cloud — replaced files archive under a dated folder.",
+            "Bring Your Own Cloud: your storage, your account, zero servers on our side.",
+          ]}
+        />
+      )}
 
       <Section title="SYSTEM" hint="Watchdog and vault re-locks only run while Cairn is running.">
         <label className="flex cursor-pointer items-center gap-3 text-[13px]">

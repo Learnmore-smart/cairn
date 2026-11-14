@@ -31,6 +31,24 @@ const VAULT_FILE: &str = "cairn-vault.json";
 const WATCH_FILE: &str = "cairn-watchdog.json";
 const HISTORY_FILE: &str = "cairn-backups.json";
 const SCAN_FILE: &str = "cairn-last-scan.json";
+/// Open-core split — compile-time edition flag (`--features pro`).
+const PRO: bool = cfg!(feature = "pro");
+const FREE_VAULT_LIMIT: usize = 2;
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AppCaps {
+    pro: bool,
+    vault_limit: Option<usize>,
+}
+
+#[tauri::command]
+fn app_caps() -> AppCaps {
+    AppCaps {
+        pro: PRO,
+        vault_limit: if PRO { None } else { Some(FREE_VAULT_LIMIT) },
+    }
+}
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -228,6 +246,11 @@ fn vault_add(state: State<AppState>, path: String) -> Result<Vec<vault::VaultEnt
     let mut s = state.vault.lock().unwrap();
     let key = norm(&p);
     if !s.entries.iter().any(|e| norm(Path::new(&e.path)) == key) {
+        if !PRO && s.entries.len() >= FREE_VAULT_LIMIT {
+            return Err(format!(
+                "Free Cairn protects up to {FREE_VAULT_LIMIT} folders — Cairn Pro removes the limit"
+            ));
+        }
         let locked = vault::is_locked(&p, &s.user);
         s.entries.push(vault::VaultEntry {
             path: p.to_string_lossy().into_owned(),
@@ -295,7 +318,8 @@ fn vault_unlock(
     path: String,
     minutes: Option<u64>,
 ) -> Result<vault::VaultEntry, String> {
-    let minutes = minutes.unwrap_or(5).clamp(1, 120);
+    // Free tier unlocks indefinitely — the timed auto-relock is Pro.
+    let minutes = if PRO { Some(minutes.unwrap_or(5).clamp(1, 120)) } else { None };
     let p = PathBuf::from(&path);
     let mut s = state.vault.lock().unwrap();
     vault::unlock(&p, &s.user)?;
@@ -306,26 +330,28 @@ fn vault_unlock(
     let entry = {
         let e = find_entry(&mut s, &key)?;
         e.locked = false;
-        e.unlock_at = Some(now_secs() + minutes * 60);
+        e.unlock_at = minutes.map(|m| now_secs() + m * 60);
         e.clone()
     };
 
-    let app2 = app.clone();
-    let p2 = p.clone();
-    let key2 = key.clone();
-    let handle = tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
-        let user = vault::current_user();
-        let _ = vault::lock(&p2, &user);
-        let st = app2.state::<AppState>();
-        let mut s = st.vault.lock().unwrap();
-        if let Ok(e) = find_entry(&mut s, &key2) {
-            e.locked = true;
-            e.unlock_at = None;
-        }
-        s.relock.remove(&key2);
-    });
-    s.relock.insert(key, handle);
+    if let Some(minutes) = minutes {
+        let app2 = app.clone();
+        let p2 = p.clone();
+        let key2 = key.clone();
+        let handle = tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
+            let user = vault::current_user();
+            let _ = vault::lock(&p2, &user);
+            let st = app2.state::<AppState>();
+            let mut s = st.vault.lock().unwrap();
+            if let Ok(e) = find_entry(&mut s, &key2) {
+                e.locked = true;
+                e.unlock_at = None;
+            }
+            s.relock.remove(&key2);
+        });
+        s.relock.insert(key, handle);
+    }
     Ok(entry)
 }
 
@@ -478,6 +504,9 @@ fn watchdog_start(
     state: State<AppState>,
     paths: Vec<String>,
 ) -> Result<watchdog::WatchdogStatus, String> {
+    if !PRO {
+        return Err("the delete watchdog is a Cairn Pro feature".into());
+    }
     let dirs: Vec<PathBuf> = paths
         .iter()
         .map(PathBuf::from)
@@ -540,6 +569,9 @@ async fn backup_run(
     source: String,
     remote: String,
 ) -> Result<backup::BackupResult, String> {
+    if !PRO {
+        return Err("one-way cloud backup is a Cairn Pro feature".into());
+    }
     let app2 = app.clone();
     let src = source.clone();
     let rem = remote.clone();
@@ -585,6 +617,19 @@ fn backup_history(state: State<AppState>) -> Vec<backup::BackupRecord> {
 }
 
 // ---------- autostart ----------
+
+/// Opens an http(s) URL in the default browser (upgrade CTAs).
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("only http(s) URLs are allowed".into());
+    }
+    std::process::Command::new("explorer")
+        .arg(&url)
+        .spawn()
+        .map_err(|e| format!("failed to open browser: {e}"))?;
+    Ok(())
+}
 
 #[tauri::command]
 fn autostart_enabled(app: AppHandle) -> bool {
@@ -657,6 +702,8 @@ pub fn run() {
             backup_history,
             autostart_enabled,
             autostart_set,
+            app_caps,
+            open_url,
         ])
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {
@@ -707,7 +754,9 @@ pub fn run() {
                         }
                     }
                 }
-                if !to_start.is_empty() {
+                // The watchdog is Pro — a free build never re-arms it,
+                // even if a config file left by a Pro build exists.
+                if PRO && !to_start.is_empty() {
                     let _ = start_watch(app.handle(), &st, to_start);
                 }
             }

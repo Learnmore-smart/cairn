@@ -28,6 +28,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+# Open-core split: default builds ship the free tier; `pro` unlocks
+# unlimited vault folders, timed unlock, the delete watchdog and backup.
+pro = []
 
 [profile.dev]
 incremental = true

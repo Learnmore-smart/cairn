@@ -107,6 +107,12 @@ export interface BackupRecord {
   tail: string;
 }
 
+/** Edition capabilities — `pro` flips watchdog/backup/vault limits on. */
+export interface AppCaps {
+  pro: boolean;
+  vaultLimit: number | null;
+}
+
 export const api = {
   systemSnapshot: () => invoke<SystemSnapshot>("system_snapshot"),
   killProcesses: (pids: number[]) => invoke<KillOutcome>("kill_processes", { pids }),
@@ -131,6 +137,8 @@ export const api = {
   backupHistory: () => invoke<BackupRecord[]>("backup_history"),
   autostartEnabled: () => invoke<boolean>("autostart_enabled"),
   autostartSet: (enabled: boolean) => invoke<boolean>("autostart_set", { enabled }),
+  appCaps: () => invoke<AppCaps>("app_caps"),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
 };
 
 export function onDeleteBurst(cb: (burst: DeleteBurst) => void): Promise<UnlistenFn> {
