@@ -25,6 +25,7 @@ const EXCLUDED_DIRS = new Set([
   "vault-pro",
   "win-free", // locally staged Windows release binaries (release/win-*)
   "win-pro",
+  "mac", // locally staged macOS release binaries (release/mac)
   "__pycache__",
 ]);
 const EXCLUDED_FILES = new Set([
