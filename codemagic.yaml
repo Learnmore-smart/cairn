@@ -28,9 +28,12 @@ workflows:
           cargo --version
       - name: JS dependencies
         script: |
-          set -e
-          corepack enable || true
-          npm install -g pnpm@9 --silent
+          set -ex
+          # packageManager pins pnpm@11 — corepack supplies it without a
+          # global install; npm -g is only a fallback and may need a prefix.
+          command -v pnpm >/dev/null 2>&1 || corepack enable || true
+          command -v pnpm >/dev/null 2>&1 || npm install -g pnpm@11
+          pnpm --version
           pnpm install
       - name: Tauri build (universal dmg + updater artifacts)
         script: |
