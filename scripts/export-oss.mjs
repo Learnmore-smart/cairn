@@ -48,6 +48,21 @@ rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 cpSync(ROOT, OUT, { recursive: true, filter });
 
+// Standalone-repo pnpm settings — pnpm 11 ignores `pnpm.*` in package.json
+// and reads build-script allowlists from pnpm-workspace.yaml only. Writing
+// it here (not in apps/cairn) keeps the monorepo member from becoming its
+// own workspace root. Mirrors the root workspace's allowBuilds.
+writeFileSync(
+  join(OUT, "pnpm-workspace.yaml"),
+  `packages:
+  - "."
+
+allowBuilds:
+  "@tailwindcss/oxide": true
+  esbuild: true
+`,
+);
+
 // The free build renders upgrade gates where Pro sections would mount.
 writeFileSync(
   join(OUT, "src", "pro-sections.ts"),

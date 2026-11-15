@@ -4,9 +4,6 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.19.0",
-  "pnpm": {
-    "onlyBuiltDependencies": ["@tailwindcss/oxide", "esbuild"]
-  },
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
