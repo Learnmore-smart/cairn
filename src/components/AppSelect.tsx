@@ -166,7 +166,7 @@ export function AppSelect({
         className="flex w-full items-center justify-between gap-3 rounded-md border border-edge bg-raise px-3 py-2 text-[13px] text-fg transition-colors hover:border-mut/50 disabled:opacity-40"
         style={{ minWidth }}
       >
-        <span className="truncate font-mono text-[12.5px]">{selected?.label ?? "—"}</span>
+        <span className="truncate font-mono text-[12.5px]">{selected?.label ?? "--"}</span>
         <span className="flex items-center gap-2 text-mut">
           {selected?.hint ? <span className="text-[11.5px]">{selected.hint}</span> : null}
           <svg
@@ -201,7 +201,6 @@ export function AppSelect({
           className={`u-menu-in absolute left-0 z-50 max-h-72 overflow-y-auto rounded-md border border-edge bg-panel py-1 outline-none ${fullWidth ? "right-0" : ""}`}
           style={{
             minWidth,
-            boxShadow: "var(--shadow-menu)",
             ...(side === "bottom" ? { top: "calc(100% + 6px)" } : { bottom: "calc(100% + 6px)" }),
           }}
         >

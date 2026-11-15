@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  onScanDone,
   onScanProgress,
   type DiskInfo,
   type ScanChild,
   type ScanProgress,
   type ScanResult,
+  type ScanStatus,
 } from "../api";
 import { AppSelect } from "../components/AppSelect";
 import { formatAgo, formatBytes, formatDurationMs, formatPercent } from "../format";
+import { t } from "../i18n";
 import { IconBack, IconChevron, IconFile, IconFolder, IconScan } from "../icons";
+import { ancestorChain, baseName } from "../paths";
 import { layoutTreemap } from "../treemap";
 
 const KIND_LABEL: Record<string, string> = {
@@ -60,7 +64,7 @@ function Treemap({
       viewBox="0 0 1000 420"
       className="block h-auto w-full"
       role="img"
-      aria-label="Size treemap"
+      aria-label={t("disk.treemapAria")}
     >
       {rects.map((r, i) => {
         const c = byId.get(r.id);
@@ -69,7 +73,8 @@ function Treemap({
             ? "var(--color-cache)"
             : PALETTE[i % PALETTE.length]
           : "var(--color-mut)";
-        const label = r.w > 92 && r.h > 30 ? (c ? c.name : `${rest.length} smaller items`) : null;
+        const label =
+          r.w > 92 && r.h > 30 ? (c ? c.name : t("disk.smallerItems", { n: rest.length })) : null;
         const sub = r.w > 92 && r.h > 46 ? formatBytes(c ? c.bytes : restBytes) : null;
         return (
           <g
@@ -79,8 +84,8 @@ function Treemap({
           >
             <title>
               {c
-                ? `${c.path} — ${formatBytes(c.bytes)}${c.isDir ? " (click to drill in)" : ""}`
-                : `${rest.length} smaller items — ${formatBytes(restBytes)}`}
+                ? `${c.path}: ${formatBytes(c.bytes)}${c.isDir ? t("disk.smallerItemSuffix") : ""}`
+                : `${t("disk.smallerItems", { n: rest.length })}: ${formatBytes(restBytes)}`}
             </title>
             <rect
               x={r.x + 1}
@@ -121,18 +126,9 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
   const [result, setResult] = useState<ScanResult | null>(null);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const unlisten = useRef<(() => void) | null>(null);
-  const sessionCache = useRef(new Map<string, ScanResult>());
+  /** Root the backend is walking right now — may differ from the view. */
+  const [runningRoot, setRunningRoot] = useState<string | null>(null);
   const scanRootRef = useRef("");
-  const runRef = useRef<(target: string) => void>(() => {});
-  const scanningRef = useRef(false);
-
-  useEffect(
-    () => () => {
-      unlisten.current?.();
-    },
-    [],
-  );
 
   const driveRoot = root || disks.find((d) => d.mount === "D:\\")?.mount || disks[0]?.mount || "";
   const scanRoot = crumbs.length > 0 ? crumbs[crumbs.length - 1]! : driveRoot;
@@ -142,74 +138,114 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
     [result],
   );
 
-  // Restore the last picture for this root — session memory first,
-  // then the persisted `cairn-last-scan.json` — before any re-walk.
-  // A drilled crumb that was never walked scans itself so the trail
-  // always lands somewhere real; the drive root itself stays manual.
+  const applyStatus = (s: ScanStatus) => {
+    setRunningRoot(s.runningRoot);
+    if (s.phase === "done" && s.result) {
+      setScanning(false);
+      setProgress(null);
+      setResult(s.result);
+      setSavedAt(s.savedAt);
+    } else if (s.phase === "scanning") {
+      setScanning(true);
+      setProgress(s.progress);
+    } else {
+      setScanning(false);
+      setProgress(null);
+      setResult(null);
+      setSavedAt(null);
+    }
+  };
+
+  // The backend owns every walk, so a hidden window or a remounted tab
+  // just re-paints what it reports — scans never die with the UI.
+  useEffect(() => {
+    const un1 = onScanProgress((p) => {
+      setRunningRoot(p.root);
+      if (p.root === scanRootRef.current) {
+        setScanning(true);
+        setProgress(p);
+      }
+    });
+    const un2 = onScanDone((d) => {
+      setRunningRoot((r) => (r === d.root ? null : r));
+      if (d.root === scanRootRef.current) {
+        setScanning(false);
+        setProgress(null);
+        if (d.result) {
+          setResult(d.result);
+          setSavedAt(null);
+          setError(null);
+        } else if (d.error) {
+          setError(d.error);
+        }
+      }
+    });
+    return () => {
+      void un1.then((f) => f());
+      void un2.then((f) => f());
+    };
+  }, []);
+
+  // First mount: the backend's auto-scan root wins over the D:\ guess so
+  // the UI lands on the drive that is already walking.
+  useEffect(() => {
+    void api
+      .scanHome()
+      .then((home) => {
+        if (home) setRoot((r) => r || home);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Re-attach to whatever the backend knows about this root: a live walk
+  // shows progress, a finished one paints instantly, and an unknown root
+  // kicks a background scan off itself — nobody has to click Scan first.
   useEffect(() => {
     if (!scanRoot) return;
-    const hit = sessionCache.current.get(scanRoot);
-    if (hit) {
-      setResult(hit);
-      setSavedAt(null);
-      return;
-    }
     let dead = false;
+    setError(null);
     setResult(null);
     setSavedAt(null);
     void api
-      .scanLast(scanRoot)
+      .scanStatus(scanRoot)
       .then((s) => {
         if (dead) return;
-        if (s && s.result.root === scanRoot) {
-          setResult(s.result);
-          setSavedAt(s.savedAt);
-        } else if (crumbs.length > 0 && !scanningRef.current) {
-          runRef.current(scanRoot);
+        applyStatus(s);
+        if (s.phase === "idle") {
+          void api
+            .scanStart(scanRoot)
+            .then((s2) => {
+              if (!dead) applyStatus(s2);
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
     return () => {
       dead = true;
     };
-  }, [scanRoot, crumbs.length]);
+  }, [scanRoot]);
 
   const run = (target: string) => {
-    if (!target || scanning) return;
-    setScanning(true);
-    scanningRef.current = true;
+    if (!target) return;
     setError(null);
+    setScanning(true);
     setProgress(null);
-    void onScanProgress(setProgress).then((f) => {
-      unlisten.current?.();
-      unlisten.current = f;
-    });
-    api
-      .scanDirectory(target)
-      .then((res) => {
-        sessionCache.current.set(res.root, res);
-        if (res.root === scanRootRef.current) {
-          setResult(res);
-          setSavedAt(null);
-        }
-      })
-      .catch((e: unknown) => setError(String(e)))
-      .finally(() => {
+    void api
+      .scanStart(target)
+      .then(applyStatus)
+      .catch((e: unknown) => {
         setScanning(false);
-        scanningRef.current = false;
-        setProgress(null);
+        setError(String(e));
       });
   };
-  runRef.current = run;
 
   const drill = (c: ScanChild) => {
     if (!c.isDir) return;
     // Rebuild the full ancestor chain so the breadcrumb trail is accurate
-    // even when jumping straight into a deep dev-cache path.
-    const parts = c.path.split("\\").filter(Boolean);
-    const chain = parts.slice(1).map((_, i) => parts.slice(0, i + 2).join("\\"));
-    setCrumbs(chain);
-    run(c.path);
+    // even when jumping straight into a deep dev-cache path — the status
+    // effect then auto-scans whatever it doesn't already know.
+    setCrumbs(ancestorChain(c.path));
   };
 
   const pop = () => {
@@ -222,20 +258,20 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
     setCrumbs((prev) => prev.slice(0, depth + 1));
   };
 
-  const seg = (path: string) => path.split("\\").filter(Boolean).pop() ?? path;
+  const seg = baseName;
 
   return (
     <div className="space-y-6 p-6">
       <section className="flex flex-wrap items-end gap-3 rounded-xl border border-edge bg-panel p-4">
         <nav
-          aria-label="Location"
+          aria-label={t("disk.locationAria")}
           className="flex min-w-0 basis-full items-center gap-0.5 text-[13px]"
         >
           <button
             onClick={pop}
             disabled={crumbs.length === 0}
-            title="Back one level"
-            aria-label="Back one level"
+            title={t("disk.backTitle")}
+            aria-label={t("disk.backTitle")}
             className="mr-1 rounded-md p-1.5 text-mut transition-colors hover:bg-raise hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-mut"
           >
             <IconBack size={15} />
@@ -277,19 +313,19 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
           })}
         </nav>
         <label className="flex flex-col gap-1 text-[12px] text-mut">
-          Scan target
+          {t("disk.scanTarget")}
           <AppSelect
             value={driveRoot}
             options={disks.map((d) => ({
               value: d.mount,
               label: d.mount,
-              hint: `${formatBytes(d.availBytes)} free`,
+              hint: t("disk.driveFree", { n: formatBytes(d.availBytes) }),
             }))}
             onChange={(v) => {
               setRoot(v);
               setCrumbs([]);
             }}
-            ariaLabel="Scan target"
+            ariaLabel={t("disk.scanTarget")}
           />
         </label>
         <button
@@ -298,37 +334,48 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
           className="flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink transition-opacity disabled:opacity-40"
         >
           <IconScan size={14} />
-          {scanning ? "Scanning…" : "Scan"}
+          {scanning ? t("disk.scanning") : result ? t("disk.rescan") : t("disk.scan")}
         </button>
         {scanning ? (
           <span className="text-[12px] text-mut">
             {progress
-              ? `${progress.entries.toLocaleString()} files · ${formatBytes(progress.bytes)} read…`
-              : "walking directory tree…"}
+              ? t("disk.progress", {
+                  n: progress.entries.toLocaleString(),
+                  bytes: formatBytes(progress.bytes),
+                })
+              : t("disk.walking")}
           </span>
         ) : result ? (
           <>
             <span className="text-[12px] text-mut">
-              {formatBytes(result.totalBytes)} across {result.entries.toLocaleString()} files in{" "}
-              {formatDurationMs(result.durationMs)}
-              {result.errors > 0 ? ` · ${result.errors} unreadable` : ""}
+              {t("disk.summary", {
+                bytes: formatBytes(result.totalBytes),
+                n: result.entries.toLocaleString(),
+                dur: formatDurationMs(result.durationMs),
+              })}
+              {result.errors > 0 ? t("disk.unreadable", { n: result.errors }) : ""}
             </span>
             {savedAt !== null ? (
               <span
                 className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] text-accent"
-                title="Restored from the last saved scan — hit Scan for a fresh walk"
+                title={t("disk.savedTitle")}
               >
-                saved {formatAgo(savedAt, Date.now())}
+                {t("disk.saved", { n: formatAgo(savedAt, Date.now()) })}
               </span>
             ) : null}
           </>
         ) : null}
         {error ? <span className="text-[12px] text-bad">{error}</span> : null}
+        {!scanning && runningRoot && runningRoot !== scanRoot ? (
+          <span className="text-[12px] text-mut">
+            {t("disk.scanningOther", { path: runningRoot })}
+          </span>
+        ) : null}
         {scanning ? (
           <div
             className="h-1 w-full basis-full overflow-hidden rounded-full bg-raise"
             role="progressbar"
-            aria-label="Scanning"
+            aria-label={t("disk.scanning")}
           >
             <div className="u-indeterminate h-full w-2/5 rounded-full bg-accent" />
           </div>
@@ -339,7 +386,8 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
         <>
           <section className="rounded-xl border border-edge bg-panel">
             <h2 className="border-b border-edge px-4 py-3 text-[13px] font-semibold text-mut">
-              TREEMAP <span className="font-normal text-mut/70">— click a folder to drill in</span>
+              {t("disk.treemapHeader")}{" "}
+              <span className="font-normal text-mut/70">({t("disk.treemapHint")})</span>
             </h2>
             <div className="p-3">
               <Treemap children={result.children} onDrill={drill} />
@@ -348,14 +396,14 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
 
           <section className="rounded-xl border border-edge bg-panel">
             <h2 className="border-b border-edge px-4 py-3 text-[13px] font-semibold text-mut">
-              TOP LEVEL
+              {t("disk.topLevel")}
             </h2>
             <ul className="px-4 py-3">
               {result.children.slice(0, 30).map((c) => (
                 <li key={c.path} className="flex items-center gap-3 py-1">
                   <button
                     className={`flex w-56 items-center gap-1.5 truncate text-left font-mono text-[12.5px] ${c.isDir ? "text-fg hover:text-accent" : "text-mut"}`}
-                    title={c.isDir ? `${c.path} — click to drill in` : c.path}
+                    title={c.isDir ? `${c.path}${t("disk.smallerItemSuffix")}` : c.path}
                     onClick={() => c.isDir && drill(c)}
                   >
                     {c.isDir ? (
@@ -384,13 +432,15 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
 
           <section className="rounded-xl border border-edge bg-panel">
             <h2 className="border-b border-edge px-4 py-3 text-[13px] font-semibold text-mut">
-              DEV BLOAT — rebuildable caches{" "}
+              {t("disk.devBloat")}{" "}
               <span className="font-normal text-cache">
-                {formatBytes(result.devCaches.reduce((s, c) => s + c.bytes, 0))} reclaimable
+                {t("disk.reclaimable", {
+                  n: formatBytes(result.devCaches.reduce((s, c) => s + c.bytes, 0)),
+                })}
               </span>
             </h2>
             {result.devCaches.length === 0 ? (
-              <p className="px-4 py-4 text-[13px] text-mut">No dev caches found under this root.</p>
+              <p className="px-4 py-4 text-[13px] text-mut">{t("disk.noCaches")}</p>
             ) : (
               <ul className="divide-y divide-edge/60 px-4">
                 {result.devCaches.slice(0, 50).map((c) => {
@@ -410,7 +460,7 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
                       ) : (
                         <button
                           className="min-w-0 flex-1 truncate text-left font-mono text-[12px] text-fg/85 hover:text-accent"
-                          title={`${c.path} — click to scan inside`}
+                          title={t("disk.scanInside", { path: c.path })}
                           onClick={() =>
                             drill({
                               name: c.path,
@@ -435,9 +485,7 @@ export function DiskTab({ disks }: { disks: DiskInfo[] }) {
           </section>
         </>
       ) : (
-        <p className="px-1 text-[13px] text-mut">
-          Pick a drive and scan — rebuildable dev caches are tagged separately from real assets.
-        </p>
+        <p className="px-1 text-[13px] text-mut">{t("disk.emptyPick")}</p>
       )}
     </div>
   );

@@ -2,13 +2,17 @@ mod disk_scan;
 mod monitor;
 #[cfg(feature = "pro")]
 mod pro;
+mod util;
 mod vault;
 
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use sysinfo::{Disks, System};
@@ -33,13 +37,21 @@ const FREE_VAULT_LIMIT: usize = 2;
 struct AppCaps {
     pro: bool,
     vault_limit: Option<usize>,
+    /// `std::env::consts::OS` — the UI hides Windows-only surfaces (NTFS
+    /// ACL vault) on other platforms instead of letting them fail.
+    platform: &'static str,
 }
 
 #[tauri::command]
-fn app_caps() -> AppCaps {
+fn app_caps(state: State<AppState>) -> AppCaps {
     AppCaps {
         pro: PRO,
-        vault_limit: if PRO { None } else { Some(FREE_VAULT_LIMIT) },
+        vault_limit: if licensed(&state) {
+            None
+        } else {
+            Some(FREE_VAULT_LIMIT)
+        },
+        platform: std::env::consts::OS,
     }
 }
 
@@ -75,11 +87,67 @@ struct VaultShared {
     user: String,
 }
 
+struct RunningScan {
+    /// `norm()` key of the root being walked.
+    key: String,
+    /// Display path — echoed in events so the UI can filter by view.
+    root: String,
+    /// A newer scan flips this; the walk bails early instead of finishing stale.
+    cancel: Arc<AtomicBool>,
+    /// Latest progress tick the UI can re-attach to.
+    progress: Option<ScanProgress>,
+}
+
+/// Session scans kept so a remounted tab paints instantly — bounded to the
+/// same ballpark as the persisted store.
+const MAX_SESSION_SCANS: usize = 48;
+
+#[derive(Default)]
+struct ScanShared {
+    /// At most one walk runs at a time; a new root supersedes it.
+    running: Option<RunningScan>,
+    /// Finished scans by normalized root — survives tab switches without
+    /// re-walking or touching the disk.
+    results: HashMap<String, disk_scan::ScanResult>,
+    /// Insertion order for the bounded `results` map.
+    order: VecDeque<String>,
+}
+
+impl ScanShared {
+    fn remember(&mut self, key: String, res: disk_scan::ScanResult) {
+        if !self.results.contains_key(&key) {
+            self.order.push_back(key.clone());
+        }
+        self.results.insert(key, res);
+        while self.order.len() > MAX_SESSION_SCANS {
+            if let Some(old) = self.order.pop_front() {
+                self.results.remove(&old);
+            }
+        }
+    }
+}
+
 pub struct AppState {
     sys: Mutex<System>,
     vault: Mutex<VaultShared>,
+    scan: Mutex<ScanShared>,
     /// App data dir — home of vault/scan-history JSON files.
     data_dir: Mutex<Option<PathBuf>>,
+    /// Flipped by `license_activate` — Pro builds gate paid features on it.
+    #[cfg(feature = "pro")]
+    pub pro_active: std::sync::atomic::AtomicBool,
+}
+
+/// True when paid features are usable: free builds never, Pro builds only
+/// after a verified license key has been activated.
+fn licensed(state: &AppState) -> bool {
+    #[cfg(feature = "pro")]
+    return state.pro_active.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(feature = "pro"))]
+    {
+        let _ = state;
+        return false;
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -130,53 +198,266 @@ fn kill_processes(state: State<AppState>, pids: Vec<u32>) -> monitor::KillOutcom
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct ScanProgress {
+    root: String,
     entries: u64,
     bytes: u64,
 }
 
-#[tauri::command]
-async fn scan_directory(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    path: String,
-) -> Result<disk_scan::ScanResult, String> {
-    // Time-throttled emit — the walk ticks per-2048 files, the UI hears
-    // at most ~8 fps of updates either way.
-    let last = Mutex::new(Instant::now());
-    let emit = move |entries: u64, bytes: u64| {
-        let mut g = last.lock().unwrap();
-        if g.elapsed().as_millis() >= 120 {
-            *g = Instant::now();
-            let _ = app.emit("cairn://scan-progress", ScanProgress { entries, bytes });
-        }
-    };
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        disk_scan::scan(Path::new(&path), Some(&emit))
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ScanDone {
+    root: String,
+    ok: bool,
+    cancelled: bool,
+    error: Option<String>,
+    result: Option<disk_scan::ScanResult>,
+}
 
-    if let Ok(res) = &result {
-        if let Some(dir) = state.data_dir.lock().unwrap().clone() {
-            disk_scan::save_saved_scan(
-                &dir.join(SCAN_FILE),
-                &norm(Path::new(&res.root)),
-                disk_scan::SavedScan {
-                    saved_at: now_secs(),
-                    result: res.clone(),
-                },
-            );
+/// What the Disk tab needs to paint for one root — phase plus the live
+/// running root so a background scan stays visible from any view.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanStatusView {
+    phase: &'static str,
+    progress: Option<ScanProgress>,
+    result: Option<disk_scan::ScanResult>,
+    saved_at: Option<u64>,
+    running_root: Option<String>,
+}
+
+/// Launch (or replace) the single background walk. Scans live in the
+/// backend — a hidden window or an unmounted tab can never lose them;
+/// the UI re-attaches through `scan_status` and the `cairn://` events.
+fn spawn_scan(app: &AppHandle, root: PathBuf) {
+    let key = norm(&root);
+    let root_str = root.to_string_lossy().into_owned();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let st = app.state::<AppState>();
+        let mut s = st.scan.lock().unwrap();
+        if let Some(r) = &s.running {
+            r.cancel.store(true, Ordering::SeqCst);
+        }
+        s.running = Some(RunningScan {
+            key: key.clone(),
+            root: root_str.clone(),
+            cancel: cancel.clone(),
+            progress: None,
+        });
+    }
+
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let app3 = app2.clone();
+        let root_ev = root_str.clone();
+        let key_ev = key.clone();
+        // Time-throttled emit — the walk ticks per-2048 files, the UI
+        // hears at most ~8 fps of updates either way.
+        let last = Mutex::new(Instant::now());
+        let emit = move |entries: u64, bytes: u64| {
+            let mut g = last.lock().unwrap();
+            if g.elapsed().as_millis() < 120 {
+                return;
+            }
+            *g = Instant::now();
+            let payload = ScanProgress {
+                root: root_ev.clone(),
+                entries,
+                bytes,
+            };
+            if let Some(r) = app3
+                .state::<AppState>()
+                .scan
+                .lock()
+                .unwrap()
+                .running
+                .as_mut()
+            {
+                if r.key == key_ev {
+                    r.progress = Some(payload.clone());
+                }
+            }
+            let _ = app3.emit("cairn://scan-progress", payload);
+        };
+        let walked = tauri::async_runtime::spawn_blocking(move || {
+            disk_scan::scan(&root, Some(&emit), Some(cancel.as_ref()))
+        })
+        .await;
+
+        let st = app2.state::<AppState>();
+        let done = match walked {
+            Ok(Ok(res)) => {
+                {
+                    let mut s = st.scan.lock().unwrap();
+                    s.remember(norm(Path::new(&res.root)), res.clone());
+                    if s.running.as_ref().is_some_and(|r| r.key == key) {
+                        s.running = None;
+                    }
+                }
+                if let Some(dir) = st.data_dir.lock().unwrap().clone() {
+                    disk_scan::save_saved_scan(
+                        &dir.join(SCAN_FILE),
+                        &norm(Path::new(&res.root)),
+                        disk_scan::SavedScan {
+                            saved_at: now_secs(),
+                            result: res.clone(),
+                        },
+                    );
+                }
+                ScanDone {
+                    root: res.root.clone(),
+                    ok: true,
+                    cancelled: false,
+                    error: None,
+                    result: Some(res),
+                }
+            }
+            Ok(Err(e)) => {
+                let cancelled = e == disk_scan::CANCELLED;
+                {
+                    let mut s = st.scan.lock().unwrap();
+                    if s.running.as_ref().is_some_and(|r| r.key == key) {
+                        s.running = None;
+                    }
+                }
+                ScanDone {
+                    root: root_str.clone(),
+                    ok: false,
+                    cancelled,
+                    error: if cancelled { None } else { Some(e) },
+                    result: None,
+                }
+            }
+            Err(e) => {
+                {
+                    let mut s = st.scan.lock().unwrap();
+                    if s.running.as_ref().is_some_and(|r| r.key == key) {
+                        s.running = None;
+                    }
+                }
+                ScanDone {
+                    root: root_str.clone(),
+                    ok: false,
+                    cancelled: false,
+                    error: Some(e.to_string()),
+                    result: None,
+                }
+            }
+        };
+        let _ = app2.emit("cairn://scan-done", done);
+    });
+}
+
+fn scan_status_for(state: &AppState, key: &str) -> ScanStatusView {
+    let (running_root, scanning, progress, session) = {
+        let s = state.scan.lock().unwrap();
+        (
+            s.running.as_ref().map(|r| r.root.clone()),
+            s.running.as_ref().is_some_and(|r| r.key == key),
+            s.running
+                .as_ref()
+                .filter(|r| r.key == key)
+                .and_then(|r| r.progress.clone()),
+            s.results.get(key).cloned(),
+        )
+    };
+    if scanning {
+        return ScanStatusView {
+            phase: "scanning",
+            progress,
+            result: None,
+            saved_at: None,
+            running_root,
+        };
+    }
+    if let Some(result) = session {
+        return ScanStatusView {
+            phase: "done",
+            progress: None,
+            result: Some(result),
+            saved_at: None,
+            running_root,
+        };
+    }
+    if let Some(dir) = state.data_dir.lock().unwrap().clone() {
+        if let Some(saved) = disk_scan::load_saved_scans(&dir.join(SCAN_FILE)).get(key) {
+            return ScanStatusView {
+                phase: "done",
+                progress: None,
+                result: Some(saved.result.clone()),
+                saved_at: Some(saved.saved_at),
+                running_root,
+            };
         }
     }
-    result
+    ScanStatusView {
+        phase: "idle",
+        progress: None,
+        result: None,
+        saved_at: None,
+        running_root,
+    }
+}
+
+/// The root the background auto-scan walks at launch: the drive the user
+/// scanned most recently, else D:\, else the biggest fixed disk. Manual
+/// picks always supersede it.
+fn pick_default_scan_root(state: &AppState) -> Option<PathBuf> {
+    if let Some(dir) = state.data_dir.lock().unwrap().clone() {
+        let best = disk_scan::load_saved_scans(&dir.join(SCAN_FILE))
+            .into_values()
+            .filter_map(|s| {
+                let p = PathBuf::from(&s.result.root);
+                p.is_dir().then_some((s.saved_at, p))
+            })
+            .max_by_key(|(t, _)| *t);
+        if let Some((_, p)) = best {
+            return Some(p);
+        }
+    }
+    let disks = Disks::new_with_refreshed_list();
+    disks
+        .iter()
+        .find(|d| norm(d.mount_point()) == "d:")
+        .or_else(|| {
+            // Biggest fixed disk wins; mount-path length breaks ties so
+            // macOS prefers the data volume over the read-only system one.
+            disks
+                .iter()
+                .filter(|d| !d.is_removable())
+                .max_by_key(|d| (d.total_space(), d.mount_point().to_string_lossy().len()))
+        })
+        .or_else(|| disks.iter().next())
+        .map(|d| d.mount_point().to_path_buf())
 }
 
 #[tauri::command]
-fn scan_last(state: State<AppState>, root: String) -> Option<disk_scan::SavedScan> {
-    let dir = state.data_dir.lock().unwrap().clone()?;
-    disk_scan::load_saved_scans(&dir.join(SCAN_FILE))
-        .get(&norm(Path::new(&root)))
-        .cloned()
+fn scan_home(state: State<AppState>) -> Option<String> {
+    pick_default_scan_root(&state).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Start (or attach to) the background walk for `path`. A different root
+/// already running is superseded — the latest view always wins.
+#[tauri::command]
+fn scan_start(app: AppHandle, state: State<AppState>, path: String) -> ScanStatusView {
+    let root = PathBuf::from(&path);
+    let key = norm(&root);
+    let already = state
+        .scan
+        .lock()
+        .unwrap()
+        .running
+        .as_ref()
+        .is_some_and(|r| r.key == key);
+    if !already && root.is_dir() {
+        spawn_scan(&app, root);
+    }
+    scan_status_for(&state, &key)
+}
+
+#[tauri::command]
+fn scan_status(state: State<AppState>, root: String) -> ScanStatusView {
+    scan_status_for(&state, &norm(Path::new(&root)))
 }
 
 #[tauri::command]
@@ -200,7 +481,7 @@ fn vault_add(state: State<AppState>, path: String) -> Result<Vec<vault::VaultEnt
     let mut s = state.vault.lock().unwrap();
     let key = norm(&p);
     if !s.entries.iter().any(|e| norm(Path::new(&e.path)) == key) {
-        if !PRO && s.entries.len() >= FREE_VAULT_LIMIT {
+        if !licensed(&state) && s.entries.len() >= FREE_VAULT_LIMIT {
             return Err(format!(
                 "Free Cairn protects up to {FREE_VAULT_LIMIT} folders — Cairn Pro removes the limit"
             ));
@@ -294,8 +575,13 @@ fn vault_unlock(
 
     let _ = &app; // the handle is only needed by the Pro relock timer
     #[cfg(feature = "pro")]
-    if let Some(m) = minutes {
-        pro::commands::schedule_relock(&app, &mut s, key, p.clone(), m);
+    {
+        if minutes.is_some() && !licensed(&state) {
+            return Err("Cairn Pro license required — activate Pro in the Vault tab".into());
+        }
+        if let Some(m) = minutes {
+            pro::commands::schedule_relock(&app, &mut s, key, p.clone(), m);
+        }
     }
     Ok(entry)
 }
@@ -308,7 +594,7 @@ fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("only http(s) URLs are allowed".into());
     }
-    std::process::Command::new("explorer")
+    crate::util::hidden(&mut std::process::Command::new(crate::util::opener()))
         .arg(&url)
         .spawn()
         .map_err(|e| format!("failed to open browser: {e}"))?;
@@ -343,6 +629,8 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState {
             sys: Mutex::new(System::new_all()),
             vault: Mutex::new(VaultShared {
@@ -351,7 +639,10 @@ pub fn run() {
                 relock: HashMap::new(),
                 user: vault::current_user(),
             }),
+            scan: Mutex::new(ScanShared::default()),
             data_dir: Mutex::new(None),
+            #[cfg(feature = "pro")]
+            pro_active: std::sync::atomic::AtomicBool::new(false),
         });
     // Pro managed state (watchdog runtime) only exists in Pro builds —
     // free builds never register it.
@@ -364,8 +655,9 @@ pub fn run() {
                 tauri::generate_handler![
                     system_snapshot,
                     kill_processes,
-                    scan_directory,
-                    scan_last,
+                    scan_start,
+                    scan_status,
+                    scan_home,
                     vault_list,
                     vault_add,
                     vault_remove,
@@ -381,6 +673,8 @@ pub fn run() {
                     pro::commands::backup_remotes,
                     pro::commands::backup_run,
                     pro::commands::backup_history,
+                    pro::commands::license_status,
+                    pro::commands::license_activate,
                     autostart_enabled,
                     autostart_set,
                     app_caps,
@@ -392,8 +686,9 @@ pub fn run() {
                 tauri::generate_handler![
                     system_snapshot,
                     kill_processes,
-                    scan_directory,
-                    scan_last,
+                    scan_start,
+                    scan_status,
+                    scan_home,
                     vault_list,
                     vault_add,
                     vault_remove,
@@ -439,6 +734,14 @@ pub fn run() {
                 // A running watchdog stays armed across restarts (Pro).
                 #[cfg(feature = "pro")]
                 pro::commands::rearm(app.handle(), &dir);
+
+                // Background disk picture at launch — the drive the user
+                // last scanned (or the best-guess data drive) starts
+                // walking now; the Disk tab attaches to it on open.
+                let st = app.state::<AppState>();
+                if let Some(root) = pick_default_scan_root(&st) {
+                    spawn_scan(&app.handle(), root);
+                }
             }
 
             let menu = Menu::with_items(

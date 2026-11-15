@@ -1,18 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, onDeleteBurst, type DeleteBurst, type SystemSnapshot } from "./api";
 import { formatBytes, formatPercent } from "./format";
+import { getLang, t } from "./i18n";
 import { getTheme, setTheme, type Theme } from "./theme";
 import { DiskTab } from "./tabs/DiskTab";
 import { RadarTab } from "./tabs/RadarTab";
+import { SettingsTab } from "./tabs/SettingsTab";
 import { VaultTab } from "./tabs/VaultTab";
 
-type Tab = "radar" | "disk" | "vault";
+type Tab = "radar" | "disk" | "vault" | "settings";
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: "radar", label: "Memory & Processes" },
-  { id: "disk", label: "Disk & Dev Bloat" },
-  { id: "vault", label: "Vault & Backup" },
-];
+const TAB_IDS: Tab[] = ["radar", "disk", "vault", "settings"];
 
 const HISTORY_LEN = 60; // ~4 min at the 4 s poll
 
@@ -45,6 +43,7 @@ export function App() {
     swap: [],
   });
   const [theme, setThemeState] = useState<Theme>(() => getTheme());
+  const [, setLangTick] = useState(() => getLang());
 
   useEffect(() => {
     let dead = false;
@@ -92,7 +91,7 @@ export function App() {
     return out;
   }, []);
 
-  const ramPct = snap ? formatPercent(snap.usedMemory, snap.totalMemory) : "—";
+  const ramPct = snap ? formatPercent(snap.usedMemory, snap.totalMemory) : "--";
   const mainDisk = snap?.disks.find((d) => d.mount === "D:\\") ?? snap?.disks[0];
 
   return (
@@ -101,34 +100,36 @@ export function App() {
         <CairnMark />
         <div className="min-w-0">
           <div className="text-[15px] font-semibold tracking-tight">Cairn</div>
-          <div className="text-[11px] text-mut">memory · disk · asset vault</div>
+          <div className="text-[11px] text-mut">{t("app.tagline")}</div>
         </div>
-        <nav className="ml-6 flex gap-1" role="tablist" aria-label="Sections">
-          {TABS.map((t) => (
+        <nav className="ml-6 flex gap-1" role="tablist" aria-label={t("app.sections")}>
+          {TAB_IDS.map((id) => (
             <button
-              key={t.id}
+              key={id}
               role="tab"
-              aria-selected={tab === t.id}
-              data-tab={t.id}
-              onClick={() => setTab(t.id)}
+              aria-selected={tab === id}
+              data-tab={id}
+              onClick={() => setTab(id)}
               onKeyDown={(e) => {
                 if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
                 e.preventDefault();
-                const i = TABS.findIndex((x) => x.id === tab);
+                const i = TAB_IDS.indexOf(tab);
                 const next =
-                  TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length]!;
-                setTab(next.id);
+                  TAB_IDS[
+                    (i + (e.key === "ArrowRight" ? 1 : TAB_IDS.length - 1)) % TAB_IDS.length
+                  ]!;
+                setTab(next);
                 e.currentTarget.parentElement
-                  ?.querySelector<HTMLButtonElement>(`[data-tab="${next.id}"]`)
+                  ?.querySelector<HTMLButtonElement>(`[data-tab="${next}"]`)
                   ?.focus();
               }}
               className={`rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors ${
-                tab === t.id
+                tab === id
                   ? "bg-raise text-fg shadow-[inset_0_0_0_1px_var(--color-edge)]"
                   : "text-mut hover:text-fg"
               }`}
             >
-              {t.label}
+              {t(`tab.${id}`)}
             </button>
           ))}
         </nav>
@@ -142,13 +143,13 @@ export function App() {
               <span className="font-semibold tabular-nums text-fg">
                 {formatBytes(mainDisk.availBytes)}
               </span>{" "}
-              free
+              {t("app.free")}
             </span>
           ) : null}
           <button
             className="rounded-md border border-edge bg-raise p-1.5 text-mut transition-colors hover:text-fg"
-            title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-            aria-label="Toggle theme"
+            title={theme === "dark" ? t("app.theme.light") : t("app.theme.dark")}
+            aria-label={t("app.toggleTheme")}
             onClick={() => {
               const next = theme === "dark" ? "light" : "dark";
               setTheme(next);
@@ -182,12 +183,12 @@ export function App() {
 
       {burst ? (
         <div className="u-banner-in flex items-center gap-3 border-b border-bad/40 bg-bad/15 px-5 py-2.5 text-[13px]">
-          <span className="font-semibold text-bad">Delete burst detected</span>
+          <span className="font-semibold text-bad">{t("app.burstTitle")}</span>
           <span className="text-fg/80">
-            {burst.count} files removed inside {burst.windowSecs}s — vault folders were re-locked.
+            {t("app.burstBody", { count: burst.count, secs: burst.windowSecs })}
           </span>
           <button className="ml-auto text-mut hover:text-fg" onClick={() => setBurst(null)}>
-            Dismiss
+            {t("app.dismiss")}
           </button>
         </div>
       ) : null}
@@ -197,6 +198,7 @@ export function App() {
           {tab === "radar" ? <RadarTab snap={snap} history={history} onKill={onKill} /> : null}
           {tab === "disk" ? <DiskTab disks={snap?.disks ?? []} /> : null}
           {tab === "vault" ? <VaultTab /> : null}
+          {tab === "settings" ? <SettingsTab onLang={() => setLangTick(getLang())} /> : null}
         </div>
       </main>
     </div>

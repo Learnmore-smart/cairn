@@ -23,9 +23,17 @@ const EXCLUDED_DIRS = new Set([
   "target", // src-tauri/target
   "pro", // src-tauri/src/pro AND any other 'pro' dir (vault-pro handled by name below)
   "vault-pro",
+  "win-free", // locally staged Windows release binaries (release/win-*)
+  "win-pro",
   "__pycache__",
 ]);
-const EXCLUDED_FILES = new Set(["export-oss.mjs", "pro-sections.ts"]);
+const EXCLUDED_FILES = new Set([
+  "export-oss.mjs",
+  "pro-sections.ts",
+  // Workspace-stub lockfile — its ../../node_modules paths are meaningless
+  // outside the monorepo; Codemagic resolves deps fresh.
+  "package-lock.json",
+]);
 
 const filter = (src) => {
   const rel = relative(ROOT, src);
@@ -49,6 +57,7 @@ writeFileSync(
 // builds render upgrade gates in their place.
 export const WatchdogSection: ComponentType | null = null;
 export const BackupSection: ComponentType | null = null;
+export const LicenseSection: ComponentType | null = null;
 `,
 );
 
@@ -64,8 +73,23 @@ const leaks = [
   join(OUT, "src-tauri", "src", "pro"),
   join(OUT, "src", "vault-pro"),
 ].filter((p) => existsSync(p));
+
+// No installer/updater binaries may ride the export (a Pro build artifact
+// would hand the paid binary away). Scan the whole tree, not just release/.
+import { readdirSync, statSync } from "node:fs";
+const BINARY_RE = /\.(exe|msi|dmg|pkg|appimage|deb|rpm|sig)$/i;
+const walk = (dir, acc = []) => {
+  for (const e of readdirSync(dir)) {
+    const p = join(dir, e);
+    if (statSync(p).isDirectory()) walk(p, acc);
+    else if (BINARY_RE.test(e)) acc.push(p);
+  }
+  return acc;
+};
+leaks.push(...walk(OUT));
+
 if (leaks.length) {
-  console.error("EXPORT ABORTED — Pro paths leaked:", leaks);
+  console.error("EXPORT ABORTED — Pro paths/binaries leaked:", leaks);
   process.exit(1);
 }
 
@@ -84,7 +108,7 @@ try {
 if (PUSH) {
   // First export rewrites history — earlier public commits contained Pro
   // code and must not be recoverable from the repo's history.
-  git("push --force-with-lease origin main");
+  git("push --force origin main");
   console.log("pushed →", ORIGIN);
 } else {
   console.log(`export staged at ${OUT} — rerun with --push to publish`);

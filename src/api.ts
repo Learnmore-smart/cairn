@@ -60,14 +60,32 @@ export interface ScanResult {
 }
 
 export interface ScanProgress {
+  /** Root being walked — the UI filters events to its current view. */
+  root: string;
   entries: number;
   bytes: number;
 }
 
-/** Persisted scan restored before re-walking — `savedAt` is epoch secs. */
-export interface SavedScan {
-  savedAt: number;
-  result: ScanResult;
+/** What the Disk tab needs to paint for one root — backend-owned so a
+ * hidden window or remounted tab re-attaches instead of restarting. */
+export interface ScanStatus {
+  phase: "idle" | "scanning" | "done";
+  progress: ScanProgress | null;
+  result: ScanResult | null;
+  /** Epoch secs — set only when `result` came from the persisted store. */
+  savedAt: number | null;
+  /** The root currently walking, if any (may differ from the queried one). */
+  runningRoot: string | null;
+}
+
+/** `cairn://scan-done` payload — a finished walk lands its result here so
+ * the UI never depends on an in-flight invoke promise. */
+export interface ScanDone {
+  root: string;
+  ok: boolean;
+  cancelled: boolean;
+  error: string | null;
+  result: ScanResult | null;
 }
 
 export interface VaultEntry {
@@ -111,13 +129,24 @@ export interface BackupRecord {
 export interface AppCaps {
   pro: boolean;
   vaultLimit: number | null;
+  /** std::env::consts::OS — "windows" gates the NTFS ACL vault UI. */
+  platform: string;
+}
+
+/** Verified license identity — `null` means Pro is locked. */
+export interface LicenseInfo {
+  email: string;
+  session: string;
+  iat: number;
 }
 
 export const api = {
   systemSnapshot: () => invoke<SystemSnapshot>("system_snapshot"),
   killProcesses: (pids: number[]) => invoke<KillOutcome>("kill_processes", { pids }),
-  scanDirectory: (path: string) => invoke<ScanResult>("scan_directory", { path }),
-  scanLast: (root: string) => invoke<SavedScan | null>("scan_last", { root }),
+  scanStart: (path: string) => invoke<ScanStatus>("scan_start", { path }),
+  scanStatus: (root: string) => invoke<ScanStatus>("scan_status", { root }),
+  /** The backend's auto-scan root (last-scanned drive else biggest fixed). */
+  scanHome: () => invoke<string | null>("scan_home"),
   vaultList: () => invoke<VaultEntry[]>("vault_list"),
   vaultAdd: (path: string) => invoke<VaultEntry[]>("vault_add", { path }),
   vaultRemove: (path: string) => invoke<VaultEntry[]>("vault_remove", { path }),
@@ -135,6 +164,8 @@ export const api = {
   backupRun: (source: string, remote: string) =>
     invoke<BackupResult>("backup_run", { source, remote }),
   backupHistory: () => invoke<BackupRecord[]>("backup_history"),
+  licenseStatus: () => invoke<LicenseInfo | null>("license_status"),
+  licenseActivate: (key: string) => invoke<LicenseInfo>("license_activate", { key }),
   autostartEnabled: () => invoke<boolean>("autostart_enabled"),
   autostartSet: (enabled: boolean) => invoke<boolean>("autostart_set", { enabled }),
   appCaps: () => invoke<AppCaps>("app_caps"),
@@ -147,6 +178,10 @@ export function onDeleteBurst(cb: (burst: DeleteBurst) => void): Promise<Unliste
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {
   return listen<ScanProgress>("cairn://scan-progress", (event) => cb(event.payload));
+}
+
+export function onScanDone(cb: (d: ScanDone) => void): Promise<UnlistenFn> {
+  return listen<ScanDone>("cairn://scan-done", (event) => cb(event.payload));
 }
 
 export function onBackupLine(cb: (line: string) => void): Promise<UnlistenFn> {

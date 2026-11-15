@@ -35,7 +35,10 @@ const HISTORY_KEEP: usize = 10;
 const TAIL_KEEP: usize = 40;
 
 pub fn check() -> BackupCheck {
-    match Command::new("rclone").arg("version").output() {
+    match crate::util::hidden(&mut Command::new("rclone"))
+        .arg("version")
+        .output()
+    {
         Ok(o) if o.status.success() => {
             let first = String::from_utf8_lossy(&o.stdout)
                 .lines()
@@ -58,7 +61,7 @@ pub fn check() -> BackupCheck {
 /// Configured rclone remotes ("gdrive:", "od:"…) — the UI lists these as
 /// the provider picker; `rclone config` is how more get added.
 pub fn remotes() -> Vec<String> {
-    Command::new("rclone")
+    crate::util::hidden(&mut Command::new("rclone"))
         .arg("listremotes")
         .output()
         .ok()
@@ -89,7 +92,7 @@ pub fn run(
     }
     let ts = chrono::Local::now().format("%Y-%m-%d_%H%M%S");
     let archive = format!("{}/_archive/{}", remote.trim_end_matches('/'), ts);
-    let mut child = Command::new("rclone")
+    let mut child = crate::util::hidden(&mut Command::new("rclone"))
         .arg("copy")
         .arg(source)
         .arg(remote)

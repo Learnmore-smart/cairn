@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import { BackupSection as Backup } from "./vault-pro/BackupSection";
+import { LicenseSection as License } from "./vault-pro/LicenseSection";
 import { WatchdogSection as Watchdog } from "./vault-pro/WatchdogSection";
 
 // Pro-edition UI sections — resolved by the export pipeline.
@@ -8,3 +9,4 @@ import { WatchdogSection as Watchdog } from "./vault-pro/WatchdogSection";
 // exports `null`, so free builds render upgrade gates instead.
 export const WatchdogSection: ComponentType | null = Watchdog;
 export const BackupSection: ComponentType | null = Backup;
+export const LicenseSection: ComponentType | null = License;

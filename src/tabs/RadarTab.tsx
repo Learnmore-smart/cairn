@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { type KillOutcome, type SystemSnapshot } from "../api";
 import { areaPath, linePath, sparkPoints } from "../chart";
 import { formatBytes, formatPercent } from "../format";
+import { t } from "../i18n";
 
 function Meter({ pct, tone }: { pct: number; tone: "accent" | "bad" | "cache" }) {
   const color = tone === "bad" ? "bg-bad" : tone === "cache" ? "bg-cache" : "bg-accent";
@@ -43,7 +44,7 @@ function HistoryChart({ ram, swap }: { ram: number[]; swap: number[] }) {
       viewBox={`0 0 ${CHART_W} ${CHART_H}`}
       className="mt-3 block h-24 w-full"
       role="img"
-      aria-label="Memory history"
+      aria-label={t("radar.chartAria")}
       preserveAspectRatio="none"
     >
       <defs>
@@ -98,15 +99,15 @@ export function RadarTab({
       clearTimeout(timer.current);
       setNote(
         out.refused > 0
-          ? `Killed ${out.killed} — ${out.refused} system-critical process(es) skipped`
-          : `Killed ${out.killed} process(es)`,
+          ? t("radar.killedWithRefused", { killed: out.killed, refused: out.refused })
+          : t("radar.killed", { killed: out.killed }),
       );
       timer.current = setTimeout(() => setNote(null), 6000);
     });
   };
 
   if (!snap) {
-    return <div className="p-8 text-mut">Reading system…</div>;
+    return <div className="p-8 text-mut">{t("radar.reading")}</div>;
   }
 
   const ramPct = (snap.usedMemory / Math.max(1, snap.totalMemory)) * 100;
@@ -119,24 +120,32 @@ export function RadarTab({
       <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div className="rounded-xl border border-edge bg-panel p-4 md:col-span-2">
           <div className="flex items-baseline justify-between">
-            <h2 className="text-[13px] font-semibold text-mut">MEMORY</h2>
-            <span className="text-[12px] text-mut">uptime {uptimeHuman(snap.uptimeSecs)}</span>
+            <h2 className="text-[13px] font-semibold text-mut">{t("radar.memory")}</h2>
+            <span className="text-[12px] text-mut">
+              {t("radar.uptime", { n: uptimeHuman(snap.uptimeSecs) })}
+            </span>
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-3xl font-semibold tabular-nums tracking-tight">
               {formatPercent(snap.usedMemory, snap.totalMemory)}
             </span>
             <span className="text-[13px] text-mut">
-              {formatBytes(snap.usedMemory)} of {formatBytes(snap.totalMemory)}
+              {t("radar.ofTotal", {
+                used: formatBytes(snap.usedMemory),
+                total: formatBytes(snap.totalMemory),
+              })}
             </span>
           </div>
           <div className="mt-3">
             <Meter pct={ramPct} tone={ramPct > 90 ? "bad" : "accent"} />
           </div>
           <div className="mt-1.5 flex justify-between text-[12px] text-mut">
-            <span>available {formatBytes(snap.availMemory)}</span>
+            <span>{t("radar.available", { n: formatBytes(snap.availMemory) })}</span>
             <span>
-              swap {formatBytes(snap.usedSwap)} / {formatBytes(snap.totalSwap)}
+              {t("radar.swapLabel", {
+                used: formatBytes(snap.usedSwap),
+                total: formatBytes(snap.totalSwap),
+              })}
             </span>
           </div>
           <div className="mt-2">
@@ -145,16 +154,16 @@ export function RadarTab({
           <HistoryChart ram={history.ram} swap={history.swap} />
           <div className="mt-1 flex items-center gap-4 text-[10.5px] text-mut">
             <span className="flex items-center gap-1.5">
-              <span className="h-1.5 w-3 rounded-full bg-accent" /> RAM — last 4 min
+              <span className="h-1.5 w-3 rounded-full bg-accent" /> {t("radar.ramWindow")}
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="h-1.5 w-3 rounded-full bg-cache" /> swap
+              <span className="h-1.5 w-3 rounded-full bg-cache" /> {t("radar.swapLegend")}
             </span>
           </div>
         </div>
 
         <div className="rounded-xl border border-edge bg-panel p-4">
-          <h2 className="text-[13px] font-semibold text-mut">DRIVES</h2>
+          <h2 className="text-[13px] font-semibold text-mut">{t("radar.drives")}</h2>
           <ul className="mt-3 space-y-3">
             {snap.disks.map((d) => {
               const used = d.totalBytes - d.availBytes;
@@ -165,7 +174,9 @@ export function RadarTab({
                     <span className="font-medium">
                       {d.mount} <span className="text-mut">{d.name || d.fs}</span>
                     </span>
-                    <span className="text-mut tabular-nums">{formatBytes(d.availBytes)} free</span>
+                    <span className="text-mut tabular-nums">
+                      {t("radar.driveFree", { n: formatBytes(d.availBytes) })}
+                    </span>
                   </div>
                   <div className="mt-1">
                     <Meter pct={pct} tone={pct > 90 ? "bad" : "cache"} />
@@ -179,19 +190,19 @@ export function RadarTab({
 
       <section className="rounded-xl border border-edge bg-panel">
         <div className="flex items-baseline justify-between border-b border-edge px-4 py-3">
-          <h2 className="text-[13px] font-semibold text-mut">PROCESSES — grouped by name</h2>
+          <h2 className="text-[13px] font-semibold text-mut">{t("radar.processesHeader")}</h2>
           <span className="text-[12px] text-mut">
             {note ? <span className="mr-3 text-accent">{note}</span> : null}
-            {snap.processes.length} groups
+            {t("radar.groupsCount", { n: snap.processes.length })}
           </span>
         </div>
         <table className="w-full text-[13px]">
           <thead>
             <tr className="text-left text-[11px] uppercase tracking-wide text-mut">
-              <th className="px-4 py-2 font-medium">Process</th>
-              <th className="w-16 px-4 py-2 text-right font-medium">Count</th>
-              <th className="w-20 px-4 py-2 text-right font-medium">CPU</th>
-              <th className="w-28 px-4 py-2 text-right font-medium">Memory</th>
+              <th className="px-4 py-2 font-medium">{t("radar.colProcess")}</th>
+              <th className="w-16 px-4 py-2 text-right font-medium">{t("radar.colCount")}</th>
+              <th className="w-20 px-4 py-2 text-right font-medium">{t("radar.colCpu")}</th>
+              <th className="w-28 px-4 py-2 text-right font-medium">{t("radar.colMemory")}</th>
               <th className="w-16 px-4 py-2" />
             </tr>
           </thead>
@@ -210,7 +221,7 @@ export function RadarTab({
                       {p.cpuPct.toFixed(0)}%
                     </span>
                   ) : (
-                    <span className="text-[11px] text-mut/60">—</span>
+                    <span className="text-[11px] text-mut/60">--</span>
                   )}
                 </td>
                 <td className="px-4 py-1.5 text-right font-medium">
@@ -225,12 +236,13 @@ export function RadarTab({
                 <td className="px-4 py-1.5 text-right">
                   <button
                     className="rounded px-2 py-0.5 text-[11px] text-mut hover:bg-bad/20 hover:text-bad"
-                    title={`Kill ${p.count} ${p.name} process(es)`}
+                    title={t("radar.killTitle", { count: p.count, name: p.name })}
                     onClick={() => {
-                      if (window.confirm(`Kill ${p.count} × ${p.name}?`)) kill(p.pids);
+                      if (window.confirm(t("radar.killConfirm", { count: p.count, name: p.name })))
+                        kill(p.pids);
                     }}
                   >
-                    kill
+                    {t("radar.killLower")}
                   </button>
                 </td>
               </tr>

@@ -4,3 +4,5 @@ src-tauri/target/
 src-tauri/gen/
 *.local
 .oss-export/
+release/win-*/
+package-lock.json

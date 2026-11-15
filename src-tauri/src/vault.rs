@@ -13,7 +13,7 @@ pub struct VaultEntry {
 /// `whoami` output ("HOST\user" or "domain\user") is the most reliable ACE
 /// principal; fall back to bare USERNAME.
 pub fn current_user() -> String {
-    let from_cmd = Command::new("whoami")
+    let from_cmd = crate::util::hidden(&mut Command::new("whoami"))
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
@@ -25,7 +25,7 @@ pub fn current_user() -> String {
 }
 
 fn icacls(args: &[String]) -> Result<String, String> {
-    let out = Command::new("icacls")
+    let out = crate::util::hidden(&mut Command::new("icacls"))
         .args(args)
         .output()
         .map_err(|e| format!("failed to run icacls: {e}"))?;
@@ -78,7 +78,7 @@ pub fn unlock(path: &Path, user: &str) -> Result<(), String> {
 /// survives even if this app is killed.
 pub fn is_locked(path: &Path, user: &str) -> bool {
     let uname = user.rsplit('\\').next().unwrap_or(user).to_lowercase();
-    Command::new("icacls")
+    crate::util::hidden(&mut Command::new("icacls"))
         .arg(path)
         .output()
         .ok()
@@ -92,17 +92,17 @@ pub fn is_locked(path: &Path, user: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Opens the folder in Windows Explorer. `explorer` returns odd exit codes
-/// even on success, so we only spawn — never wait on it.
+/// Opens the folder in the OS file manager. `explorer`/`open` return odd
+/// exit codes even on success, so we only spawn — never wait on it.
 pub fn open_in_explorer(path: &Path) -> Result<(), String> {
     if !path.is_dir() {
         return Err(format!("{} is not a directory", path.display()));
     }
-    Command::new("explorer")
+    crate::util::hidden(&mut Command::new(crate::util::opener()))
         .arg(path)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("failed to open explorer: {e}"))
+        .map_err(|e| format!("failed to open file manager: {e}"))
 }
 
 #[cfg(test)]

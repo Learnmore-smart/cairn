@@ -6,4 +6,5 @@
 
 pub mod backup;
 pub mod commands;
+pub mod license;
 pub mod watchdog;

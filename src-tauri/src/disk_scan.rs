@@ -4,8 +4,13 @@ use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
+
+/// Returned when `stop` flips mid-walk — the caller treats it as a quiet
+/// abort, never an error surface.
+pub const CANCELLED: &str = "cancelled";
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -122,12 +127,20 @@ struct Bucket {
 /// whether the file lives inside a tagged cache subtree.
 /// `progress(entries, bytes)` fires every ~2048 files — the caller
 /// time-throttles the actual UI emit, so slow disks still tick.
+/// `stop` is polled per entry — a newer scan superseding this one flips it
+/// and the walk bails early as `Err(CANCELLED)` instead of finishing stale.
 /// Parallelism is capped below all cores — an uncapped rayon pool
 /// saturating every CPU + the disk is what made the UI feel laggy.
-pub fn scan(root: &Path, progress: Option<&dyn Fn(u64, u64)>) -> Result<ScanResult, String> {
+pub fn scan(
+    root: &Path,
+    progress: Option<&dyn Fn(u64, u64)>,
+    stop: Option<&AtomicBool>,
+) -> Result<ScanResult, String> {
     if !root.is_dir() {
         return Err(format!("{} is not a directory", root.display()));
     }
+    let stopped =
+        |stop: Option<&AtomicBool>| stop.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false);
     let workers = std::thread::available_parallelism()
         .map(|v| v.get())
         .unwrap_or(4)
@@ -145,6 +158,9 @@ pub fn scan(root: &Path, progress: Option<&dyn Fn(u64, u64)>) -> Result<ScanResu
     let mut cache_scope: HashMap<PathBuf, PathBuf> = HashMap::new();
 
     for entry in WalkDir::new(root).parallelism(Parallelism::RayonNewPool(workers)) {
+        if stopped(stop) {
+            return Err(CANCELLED.into());
+        }
         let Ok(entry) = entry else {
             errors += 1;
             continue;
@@ -318,7 +334,7 @@ mod tests {
     #[test]
     fn scan_buckets_top_level_and_tags_caches() {
         let dir = temp_tree("scan");
-        let res = scan(&dir, None).unwrap();
+        let res = scan(&dir, None, None).unwrap();
         assert_eq!(res.total_bytes, 2048 + 4096 + 1024 + 8192 + 21);
         let names: Vec<&str> = res.children.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"project") && names.contains(&"web") && names.contains(&"wsl"));
@@ -364,7 +380,16 @@ mod tests {
 
     #[test]
     fn scan_rejects_missing_root() {
-        assert!(scan(Path::new("Z:\\definitely-not-here-xyz"), None).is_err());
+        assert!(scan(Path::new("Z:\\definitely-not-here-xyz"), None, None).is_err());
+    }
+
+    #[test]
+    fn stop_flag_aborts_the_walk() {
+        let dir = temp_tree("stop");
+        let flag = AtomicBool::new(true);
+        let res = scan(&dir, None, Some(&flag));
+        assert!(matches!(res, Err(e) if e == CANCELLED));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -400,6 +425,7 @@ mod tests {
         let res = scan(
             &dir,
             Some(&|entries, bytes| calls.borrow_mut().push((entries, bytes))),
+            None,
         )
         .unwrap();
         // tiny fixture — below the emit threshold, so no callbacks is correct

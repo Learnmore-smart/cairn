@@ -1,6 +1,6 @@
 {
   "name": "@cairn/app",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,8 +14,10 @@
     "typecheck": "tsc --noEmit && cargo check --manifest-path src-tauri/Cargo.toml"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.8.0",
-    "@tauri-apps/plugin-dialog": "2.4.0",
+    "@tauri-apps/api": "2.12.4",
+    "@tauri-apps/plugin-dialog": "2.8.4",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "react": "19.2.3",
     "react-dom": "19.2.3"
   },

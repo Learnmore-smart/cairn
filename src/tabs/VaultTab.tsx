@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type AppCaps, type VaultEntry } from "../api";
 import { Section } from "../components/Section";
 import { formatCountdown } from "../format";
+import { t } from "../i18n";
 import * as pro from "../pro-sections";
 
 const PRO_URL = "https://cairn.supastack.dev";
@@ -29,7 +30,7 @@ function ProGate({ title, points }: { title: string; points: string[] }) {
           className="shrink-0 rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink transition-opacity hover:opacity-90"
           onClick={() => void api.openUrl(PRO_URL).catch(() => {})}
         >
-          Get Cairn Pro
+          {t("progate.getPro")}
         </button>
       </div>
     </section>
@@ -48,7 +49,14 @@ export function VaultTab() {
   // exist (Pro build in the private repo); the OSS export stubs them to null.
   const WatchdogSection = pro.WatchdogSection;
   const BackupSection = pro.BackupSection;
+  const LicenseSection = pro.LicenseSection;
   const showPro = caps?.pro === true;
+  // The ACL vault is NTFS-only — on other platforms the tab shows a
+  // notice instead of controls that would only fail at runtime.
+  const windows = caps?.platform === "windows";
+  // A Pro build without a verified license still obeys the free vault cap —
+  // `vaultLimit` only clears once a license is activated.
+  const licensed = showPro && caps?.vaultLimit == null;
 
   const refresh = useCallback(() => {
     api
@@ -58,14 +66,19 @@ export function VaultTab() {
   }, []);
 
   useEffect(() => {
-    void api
-      .appCaps()
-      .then(setCaps)
-      .catch(() => {});
+    const loadCaps = () =>
+      api
+        .appCaps()
+        .then(setCaps)
+        .catch(() => {});
+    void loadCaps();
     api
       .autostartEnabled()
       .then(setAutostart)
       .catch(() => {});
+    const onLicense = () => void loadCaps();
+    window.addEventListener("cairn:license", onLicense);
+    return () => window.removeEventListener("cairn:license", onLicense);
   }, []);
 
   useEffect(() => {
@@ -85,7 +98,7 @@ export function VaultTab() {
   };
 
   const browse = async () => {
-    const picked = await open({ directory: true, title: "Folder to protect" });
+    const picked = await open({ directory: true, title: t("vault.browseTitle") });
     if (typeof picked === "string") setEntries(await api.vaultAdd(picked));
   };
 
@@ -101,159 +114,172 @@ export function VaultTab() {
 
   return (
     <div className="space-y-6 p-6">
-      <Section
-        title="ASSET VAULT — deny-delete ACL"
-        hint={
-          caps?.vaultLimit != null
-            ? `Locked folders refuse deletion at the NTFS level — free tier protects up to ${caps.vaultLimit}.`
-            : "Locked folders refuse deletion at the NTFS level — for Explorer, scripts, WSL and runaway tools alike."
-        }
-        action={
-          <button
-            className="rounded-md border border-bad/50 bg-bad/10 px-3 py-1.5 text-[12.5px] font-semibold text-bad hover:bg-bad/20 disabled:opacity-40"
-            disabled={entries.length === 0 || busy === "lockall"}
-            onClick={() => void act("lockall", async () => setEntries(await api.vaultLockAll()))}
-            title="Lock every vault folder right now"
-          >
-            Lock all now
-          </button>
-        }
-      >
-        <div className="flex gap-2">
-          <input
-            className="min-w-0 flex-1 rounded-md border border-edge bg-raise px-3 py-2 font-mono text-[12.5px] text-fg placeholder:text-mut/60"
-            placeholder="D:\path\to\assets"
-            value={pathInput}
-            onChange={(e) => setPathInput(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void addPath()}
-          />
-          <button
-            className="rounded-md border border-edge bg-raise px-3 py-2 text-[13px] hover:text-fg"
-            onClick={() => void browse()}
-          >
-            Browse…
-          </button>
-          <button
-            className="rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink disabled:opacity-40"
-            disabled={
-              !pathInput.trim() || (caps?.vaultLimit != null && entries.length >= caps.vaultLimit)
+      {caps === null ? null : !windows ? (
+        <section className="rounded-xl border border-edge bg-panel p-4 text-[13px] text-mut">
+          {t("vault.unsupported")}
+        </section>
+      ) : (
+        <>
+          <Section
+            title={t("vault.title")}
+            hint={
+              caps?.vaultLimit != null
+                ? t("vault.limitHint", { n: caps.vaultLimit })
+                : t("vault.hint")
             }
-            title={
-              caps?.vaultLimit != null && entries.length >= caps.vaultLimit
-                ? `Free tier protects ${caps.vaultLimit} folders — Cairn Pro removes the limit`
-                : undefined
+            action={
+              <button
+                className="rounded-md border border-bad/50 bg-bad/10 px-3 py-1.5 text-[12.5px] font-semibold text-bad hover:bg-bad/20 disabled:opacity-40"
+                disabled={entries.length === 0 || busy === "lockall"}
+                onClick={() =>
+                  void act("lockall", async () => setEntries(await api.vaultLockAll()))
+                }
+                title={t("vault.lockAllTitle")}
+              >
+                {t("vault.lockAll")}
+              </button>
             }
-            onClick={() => void addPath()}
           >
-            Protect
-          </button>
-        </div>
-        {caps?.vaultLimit != null ? (
-          <p className="mt-1.5 text-[11.5px] text-mut/80">
-            {entries.length}/{caps.vaultLimit} folders used{" "}
-            {entries.length >= caps.vaultLimit ? (
-              <>
-                —{" "}
-                <button
-                  className="text-accent hover:underline"
-                  onClick={() => void api.openUrl(PRO_URL).catch(() => {})}
-                >
-                  Pro removes the limit
-                </button>
-              </>
+            <div className="flex gap-2">
+              <input
+                className="min-w-0 flex-1 rounded-md border border-edge bg-raise px-3 py-2 font-mono text-[12.5px] text-fg placeholder:text-mut/60"
+                placeholder="D:\path\to\assets"
+                value={pathInput}
+                onChange={(e) => setPathInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void addPath()}
+              />
+              <button
+                className="rounded-md border border-edge bg-raise px-3 py-2 text-[13px] hover:text-fg"
+                onClick={() => void browse()}
+              >
+                {t("vault.browse")}
+              </button>
+              <button
+                className="rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink disabled:opacity-40"
+                disabled={
+                  !pathInput.trim() ||
+                  (caps?.vaultLimit != null && entries.length >= caps.vaultLimit)
+                }
+                title={
+                  caps?.vaultLimit != null && entries.length >= caps.vaultLimit
+                    ? t("vault.limitTooltip", { n: caps.vaultLimit })
+                    : undefined
+                }
+                onClick={() => void addPath()}
+              >
+                {t("vault.protect")}
+              </button>
+            </div>
+            {caps?.vaultLimit != null ? (
+              <p className="mt-1.5 text-[11.5px] text-mut/80">
+                {t("vault.used", { a: entries.length, n: caps.vaultLimit })}{" "}
+                {entries.length >= caps.vaultLimit ? (
+                  <>
+                    ·{" "}
+                    <button
+                      className="text-accent hover:underline"
+                      onClick={() => void api.openUrl(PRO_URL).catch(() => {})}
+                    >
+                      {t("vault.upgradeLink")}
+                    </button>
+                  </>
+                ) : null}
+              </p>
             ) : null}
-          </p>
-        ) : null}
 
-        <ul className="mt-3 space-y-2">
-          {entries.length === 0 ? (
-            <li className="text-[13px] text-mut">No protected folders yet.</li>
+            <ul className="mt-3 space-y-2">
+              {entries.length === 0 ? (
+                <li className="text-[13px] text-mut">{t("vault.empty")}</li>
+              ) : (
+                entries.map((e) => {
+                  const countdown = formatCountdown(e.unlockAt, now);
+                  return (
+                    <li
+                      key={e.path}
+                      className="flex items-center gap-3 rounded-lg border border-edge bg-raise/60 px-3 py-2"
+                    >
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums ${
+                          e.locked ? "bg-good/15 text-good" : "bg-accent/15 text-accent"
+                        }`}
+                      >
+                        {e.locked
+                          ? t("vault.locked")
+                          : countdown
+                            ? t("vault.openCountdown", { n: countdown })
+                            : t("vault.unlocked")}
+                      </span>
+                      <button
+                        className="min-w-0 flex-1 truncate text-left font-mono text-[12px] hover:text-accent"
+                        title={t("vault.openExplorer", { path: e.path })}
+                        onClick={() => void api.vaultOpen(e.path).catch(() => {})}
+                      >
+                        {e.path}
+                      </button>
+                      {e.locked ? (
+                        <button
+                          className="rounded px-2 py-1 text-[12px] text-mut hover:bg-edge hover:text-fg disabled:opacity-40"
+                          disabled={busy === e.path}
+                          onClick={() => void act(e.path, () => api.vaultUnlock(e.path, 5))}
+                        >
+                          {licensed ? t("vault.unlock5") : t("vault.unlock")}
+                        </button>
+                      ) : (
+                        <button
+                          className="rounded px-2 py-1 text-[12px] text-mut hover:bg-edge hover:text-fg disabled:opacity-40"
+                          disabled={busy === e.path}
+                          onClick={() => void act(e.path, () => api.vaultLock(e.path))}
+                        >
+                          {t("vault.lockNow")}
+                        </button>
+                      )}
+                      <button
+                        className="rounded px-2 py-1 text-[12px] text-mut hover:bg-bad/20 hover:text-bad disabled:opacity-40"
+                        disabled={busy === e.path}
+                        onClick={() =>
+                          void act(e.path, async () => {
+                            if (e.locked) await api.vaultUnlock(e.path, 5);
+                            setEntries(await api.vaultRemove(e.path));
+                          })
+                        }
+                        title={t("vault.removeTitle")}
+                      >
+                        {t("vault.remove")}
+                      </button>
+                    </li>
+                  );
+                })
+              )}
+            </ul>
+          </Section>
+
+          {showPro && LicenseSection ? <LicenseSection /> : null}
+
+          {showPro && WatchdogSection ? (
+            <WatchdogSection />
           ) : (
-            entries.map((e) => {
-              const countdown = formatCountdown(e.unlockAt, now);
-              return (
-                <li
-                  key={e.path}
-                  className="flex items-center gap-3 rounded-lg border border-edge bg-raise/60 px-3 py-2"
-                >
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums ${
-                      e.locked ? "bg-good/15 text-good" : "bg-accent/15 text-accent"
-                    }`}
-                  >
-                    {e.locked ? "LOCKED" : countdown ? `OPEN ${countdown}` : "UNLOCKED"}
-                  </span>
-                  <button
-                    className="min-w-0 flex-1 truncate text-left font-mono text-[12px] hover:text-accent"
-                    title={`${e.path} — open in Explorer`}
-                    onClick={() => void api.vaultOpen(e.path).catch(() => {})}
-                  >
-                    {e.path}
-                  </button>
-                  {e.locked ? (
-                    <button
-                      className="rounded px-2 py-1 text-[12px] text-mut hover:bg-edge hover:text-fg disabled:opacity-40"
-                      disabled={busy === e.path}
-                      onClick={() => void act(e.path, () => api.vaultUnlock(e.path, 5))}
-                    >
-                      {showPro ? "Unlock 5 min" : "Unlock"}
-                    </button>
-                  ) : (
-                    <button
-                      className="rounded px-2 py-1 text-[12px] text-mut hover:bg-edge hover:text-fg disabled:opacity-40"
-                      disabled={busy === e.path}
-                      onClick={() => void act(e.path, () => api.vaultLock(e.path))}
-                    >
-                      Lock now
-                    </button>
-                  )}
-                  <button
-                    className="rounded px-2 py-1 text-[12px] text-mut hover:bg-bad/20 hover:text-bad disabled:opacity-40"
-                    disabled={busy === e.path}
-                    onClick={() =>
-                      void act(e.path, async () => {
-                        if (e.locked) await api.vaultUnlock(e.path, 5);
-                        setEntries(await api.vaultRemove(e.path));
-                      })
-                    }
-                    title="Remove from vault (unlocks first if locked)"
-                  >
-                    Remove
-                  </button>
-                </li>
-              );
-            })
+            <ProGate
+              title={t("vault.watchdogProTitle")}
+              points={[
+                t("vault.watchdogProP1"),
+                t("vault.watchdogProP2"),
+                t("vault.watchdogProP3"),
+              ]}
+            />
           )}
-        </ul>
-      </Section>
 
-      {showPro && WatchdogSection ? (
-        <WatchdogSection />
-      ) : (
-        <ProGate
-          title="DELETE WATCHDOG — kill switch"
-          points={[
-            "Trips when a watched root loses 20+ files inside 3 seconds.",
-            "Posts a system alert, re-locks every vault folder instantly.",
-            "Suspends the runaway script before it can finish emptying the drive.",
-          ]}
-        />
+          {showPro && BackupSection ? (
+            <BackupSection />
+          ) : (
+            <ProGate
+              title={t("vault.backupProTitle")}
+              points={[t("vault.backupProP1"), t("vault.backupProP2"), t("vault.backupProP3")]}
+            />
+          )}
+        </>
       )}
 
-      {showPro && BackupSection ? (
-        <BackupSection />
-      ) : (
-        <ProGate
-          title="CLOUD BACKUP — BYOC one-way"
-          points={[
-            "Copy-only sync to your own Google Drive / OneDrive / S3 / R2 / USB drive.",
-            "Never mirrors deletions to the cloud — replaced files archive under a dated folder.",
-            "Bring Your Own Cloud: your storage, your account, zero servers on our side.",
-          ]}
-        />
-      )}
-
-      <Section title="SYSTEM" hint="Watchdog and vault re-locks only run while Cairn is running.">
+      <Section title={t("vault.system")} hint={t("vault.systemHint")}>
         <label className="flex cursor-pointer items-center gap-3 text-[13px]">
           <input
             type="checkbox"
@@ -264,7 +290,7 @@ export function VaultTab() {
               void act("as", async () => setAutostart(await api.autostartSet(e.target.checked)))
             }
           />
-          Launch Cairn when I sign in to Windows
+          {t("vault.autostart")}
         </label>
       </Section>
     </div>

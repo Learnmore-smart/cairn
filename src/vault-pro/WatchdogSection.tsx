@@ -2,6 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { api, type WatchdogStatus } from "../api";
 import { Section } from "../components/Section";
+import { t } from "../i18n";
 
 export function WatchdogSection() {
   const [watch, setWatch] = useState<WatchdogStatus | null>(null);
@@ -9,11 +10,12 @@ export function WatchdogSection() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const refresh = () =>
-      api
+    const refresh = () => {
+      void api
         .watchdogStatus()
         .then(setWatch)
         .catch(() => {});
+    };
     refresh();
     const t = setInterval(refresh, 5000);
     return () => clearInterval(t);
@@ -36,21 +38,25 @@ export function WatchdogSection() {
   };
 
   return (
-    <Section
-      title="DELETE WATCHDOG"
-      hint="Trips when a watched root loses more than 20 files inside 3 seconds — posts a system alert and re-locks every vault folder instantly. Survives restarts."
-    >
+    <Section title={t("watchdog.title")} hint={t("watchdog.hint")}>
       <div className="flex items-center gap-3">
         <span
           className={`h-2.5 w-2.5 rounded-full ${watch?.running ? "bg-good animate-pulse" : "bg-mut/40"}`}
         />
         <span className="text-[13px]">
-          {watch?.running ? `Watching ${watch.watchedPaths.length} root(s)` : "Stopped"}
+          {watch?.running
+            ? t("watchdog.watching", { n: watch.watchedPaths.length })
+            : t("watchdog.stopped")}
         </span>
         <span className="text-[12px] text-mut">
           {watch && watch.burstCount > 0
-            ? `${watch.burstCount} burst(s) · last ${watch.lastBurstAt ? new Date(watch.lastBurstAt * 1000).toLocaleTimeString() : "—"}`
-            : "no bursts"}
+            ? t("watchdog.bursts", {
+                count: watch.burstCount,
+                time: watch.lastBurstAt
+                  ? new Date(watch.lastBurstAt * 1000).toLocaleTimeString()
+                  : "--",
+              })
+            : t("watchdog.noBursts")}
         </span>
         <div className="ml-auto flex gap-2">
           {watch?.running ? (
@@ -59,7 +65,7 @@ export function WatchdogSection() {
               disabled={busy}
               onClick={() => void act(() => api.watchdogStop())}
             >
-              Stop
+              {t("watchdog.stop")}
             </button>
           ) : (
             <button
@@ -67,7 +73,7 @@ export function WatchdogSection() {
               disabled={busy || watchPaths().length === 0}
               onClick={() => void act(() => api.watchdogStart(watchPaths()))}
             >
-              Start
+              {t("watchdog.start")}
             </button>
           )}
         </div>
@@ -75,19 +81,21 @@ export function WatchdogSection() {
       <div className="mt-3 flex gap-2">
         <input
           className="min-w-0 flex-1 rounded-md border border-edge bg-raise px-3 py-2 font-mono text-[12.5px] placeholder:text-mut/60"
-          placeholder="D:\ — root to watch"
+          placeholder={t("watchdog.placeholder")}
           value={watchInput}
           onChange={(e) => setWatchInput(e.target.value)}
         />
         <button
           className="rounded-md border border-edge bg-raise px-3 py-2 text-[13px] hover:text-fg"
           onClick={() => {
-            void open({ directory: true, title: "Root to watch" }).then((picked) => {
-              if (typeof picked === "string") setWatchInput(picked);
-            });
+            void open({ directory: true, title: t("watchdog.browseDialogTitle") }).then(
+              (picked) => {
+                if (typeof picked === "string") setWatchInput(picked);
+              },
+            );
           }}
         >
-          Browse…
+          {t("vault.browse")}
         </button>
       </div>
       {(watch?.watchedPaths ?? []).length > 0 ? (
@@ -101,7 +109,7 @@ export function WatchdogSection() {
               <span className="max-w-72 truncate font-mono text-[11.5px] text-mut">{p}</span>
               <button
                 className="rounded-full px-1.5 text-[11px] text-mut hover:bg-bad/25 hover:text-bad"
-                title="Stop watching this root"
+                title={t("watchdog.unwatchTitle")}
                 onClick={() => void act(() => api.watchdogUnwatch(p))}
               >
                 ×
