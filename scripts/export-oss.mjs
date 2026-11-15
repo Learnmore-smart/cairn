@@ -3,7 +3,7 @@
 // reach the public repo — `src-tauri/src/pro/` and `src/vault-pro/` are
 // stripped entirely and `src/pro-sections.ts` is replaced by a null stub.
 // Run from apps/cairn: `node scripts/export-oss.mjs [--push]`
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { execSync } from "node:child_process";
@@ -47,6 +47,11 @@ const filter = (src) => {
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 cpSync(ROOT, OUT, { recursive: true, filter });
+
+// apps/cairn/tsconfig.json extends ../../tsconfig.base.json — the standalone
+// repo needs that base at ITS root. Copy the real file so strictness never
+// drifts between the editions.
+copyFileSync(join(ROOT, "..", "..", "tsconfig.base.json"), join(OUT, "tsconfig.base.json"));
 
 // Standalone-repo pnpm settings — pnpm 11 ignores `pnpm.*` in package.json
 // and reads build-script allowlists from pnpm-workspace.yaml only. Writing
