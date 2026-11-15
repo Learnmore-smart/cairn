@@ -13,8 +13,6 @@ workflows:
     environment:
       groups:
         - cairn_signing
-      vars:
-        TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
     triggering:
       events:
         - tag
