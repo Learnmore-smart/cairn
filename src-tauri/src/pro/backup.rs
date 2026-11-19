@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader},
+    fs,
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Command, Stdio},
 };
@@ -33,6 +34,43 @@ pub struct BackupRecord {
 
 const HISTORY_KEEP: usize = 10;
 const TAIL_KEEP: usize = 40;
+
+pub(super) fn drive_filters<'a>(source: &str) -> impl Iterator<Item = &'a str> {
+    const EXCLUDES: &[&str] = &[
+        "/System Volume Information/**",
+        "/$RECYCLE.BIN/**",
+        "/Recovery/**",
+        "/WindowsApps/**",
+        "/WpSystem/**",
+        "/DeliveryOptimization/**",
+        "/pagefile.sys",
+        "/swapfile.sys",
+        "/hiberfil.sys",
+        "/DumpStack.log.tmp",
+        "/DumpStack.log",
+        "/bootTel.dat",
+        "/SmartAudioSaveDir/SmartAudio/S-1-5-*/**",
+        "/Huawei Share/TransferStation/S-1-5-*/**",
+        "**/.keys/**",
+    ];
+    let bytes = source.as_bytes();
+    let drive_root = matches!(bytes, [letter, b':', b'/' | b'\\'] if letter.is_ascii_alphabetic());
+    let paths: &[&'a str] = if drive_root { EXCLUDES } else { &[] };
+    paths.iter().flat_map(|path| ["--exclude", *path])
+}
+
+pub(super) fn replace_json(file: &Path, value: &impl Serialize) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+    let temp = file.with_extension("tmp");
+    let write = || {
+        let mut output = fs::File::create(&temp)?;
+        output.write_all(&bytes)?;
+        output.sync_all()?;
+        drop(output);
+        fs::rename(&temp, file)
+    };
+    write().map_err(|err| format!("Could not save backup data: {err}"))
+}
 
 pub fn check() -> BackupCheck {
     match crate::util::hidden(&mut Command::new("rclone"))
@@ -85,20 +123,40 @@ pub fn remotes() -> Vec<String> {
 pub fn run(
     source: &str,
     remote: &str,
-    mut on_line: impl FnMut(&str),
+    preserve_links: bool,
+    on_line: impl FnMut(&str),
 ) -> Result<BackupResult, String> {
     if source.trim().is_empty() || remote.trim().is_empty() {
         return Err("source and remote are required".into());
     }
     let ts = chrono::Local::now().format("%Y-%m-%d_%H%M%S");
-    let archive = format!("{}/_archive/{}", remote.trim_end_matches('/'), ts);
-    let mut child = crate::util::hidden(&mut Command::new("rclone"))
+    let archive_path = format!("_archive/{ts}");
+    let archive = format!("{}/{archive_path}", remote.trim_end_matches('/'));
+    let exclude = format!("/{archive_path}/**");
+    let mut command = Command::new("rclone");
+    command
         .arg("copy")
         .arg(source)
         .arg(remote)
         .arg("--backup-dir")
         .arg(&archive)
+        // rclone requires an exclusion when its archive is inside the destination.
+        .arg("--exclude")
+        .arg(&exclude);
+    if preserve_links || drive_filters(source).next().is_some() {
+        command.arg("--links");
+    }
+    command.args(drive_filters(source));
+    stream_rclone(&mut command, on_line)
+}
+
+pub(super) fn stream_rclone(
+    command: &mut Command,
+    mut on_line: impl FnMut(&str),
+) -> Result<BackupResult, String> {
+    let mut child = crate::util::hidden(command)
         .args(["--stats-one-line", "--stats=3s", "--log-level", "INFO"])
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -165,5 +223,42 @@ mod tests {
         assert_eq!(history.len(), HISTORY_KEEP);
         assert_eq!(history[0].at, 14);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regular_copy_archives_replacements_and_preserves_local_deletions() {
+        if !check().found {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("cairn-backup-copy-{}", std::process::id()));
+        let source = dir.join("source");
+        let dest = dir.join("destination");
+        std::fs::create_dir_all(source.join("_archive")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(source.join("_archive").join("notes.txt"), "source notes").unwrap();
+        std::fs::write(source.join("edited.txt"), "new").unwrap();
+        std::fs::write(dest.join("edited.txt"), "previous version").unwrap();
+        std::fs::write(dest.join("deleted-locally.txt"), "kept").unwrap();
+
+        let result = run(
+            source.to_str().unwrap(),
+            dest.to_str().unwrap(),
+            true,
+            |_| {},
+        )
+        .unwrap();
+        assert!(result.ok, "{}", result.log);
+        assert_eq!(
+            std::fs::read_to_string(dest.join("edited.txt")).unwrap(),
+            "new"
+        );
+        assert!(dest.join("_archive").join("notes.txt").is_file());
+        assert!(dest.join("deleted-locally.txt").is_file());
+        let archived = std::fs::read_dir(dest.join("_archive"))
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.path().join("edited.txt").is_file());
+        assert!(archived);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

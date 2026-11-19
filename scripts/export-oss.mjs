@@ -10,7 +10,10 @@ import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
-const OUT = join(tmpdir(), "cairn-oss-export");
+const PREPARE_ONLY = process.argv.includes("--prepare-only");
+const OUT = PREPARE_ONLY && process.env.CAIRN_OSS_EXPORT_DIR
+  ? process.env.CAIRN_OSS_EXPORT_DIR
+  : join(tmpdir(), "cairn-oss-export");
 const PUSH = process.argv.includes("--push");
 const ORIGIN = "https://github.com/Learnmore-smart/cairn.git";
 
@@ -18,6 +21,7 @@ const ORIGIN = "https://github.com/Learnmore-smart/cairn.git";
 const EXCLUDED_DIRS = new Set([
   "node_modules",
   "dist",
+  "dist-msix",
   ".git",
   ".oss-export",
   "target", // src-tauri/target
@@ -45,7 +49,10 @@ const filter = (src) => {
   return !parts.some((p) => EXCLUDED_DIRS.has(p));
 };
 
-rmSync(OUT, { recursive: true, force: true });
+if (PREPARE_ONLY && existsSync(OUT)) {
+  throw new Error("Use a new output directory when preparing an export.");
+}
+if (!PREPARE_ONLY) rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 cpSync(ROOT, OUT, { recursive: true, filter });
 
@@ -106,7 +113,7 @@ const leaks = [
 // No installer/updater binaries may ride the export (a Pro build artifact
 // would hand the paid binary away). Scan the whole tree, not just release/.
 import { readdirSync, statSync } from "node:fs";
-const BINARY_RE = /\.(exe|msi|dmg|pkg|appimage|deb|rpm|sig)$/i;
+const BINARY_RE = /\.(exe|msi|msix|dmg|pkg|appimage|deb|rpm|sig)$/i;
 const walk = (dir, acc = []) => {
   for (const e of readdirSync(dir)) {
     const p = join(dir, e);
@@ -120,6 +127,11 @@ leaks.push(...walk(OUT));
 if (leaks.length) {
   console.error("EXPORT ABORTED — Pro paths/binaries leaked:", leaks);
   process.exit(1);
+}
+
+if (PREPARE_ONLY) {
+  console.log(`Free source prepared at ${OUT}`);
+  process.exit(0);
 }
 
 const git = (args) => execSync(`git ${args}`, { cwd: OUT, stdio: "inherit" });

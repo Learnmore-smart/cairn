@@ -12,7 +12,7 @@ use std::{
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 
-use super::{backup, license, watchdog};
+use super::{backup, checkpoint, checkpoint_schedule, license, watchdog};
 use crate::{find_entry, norm, now_secs, AppState, VaultShared};
 
 const WATCH_FILE: &str = "cairn-watchdog.json";
@@ -41,6 +41,7 @@ pub struct WatchStats {
 pub struct ProState {
     watch: Mutex<WatchShared>,
     stats: Mutex<WatchStats>,
+    backup: Mutex<()>,
     /// Verified license — `None` means Pro features stay locked.
     license: Mutex<Option<license::LicenseInfo>>,
 }
@@ -59,6 +60,7 @@ impl Default for ProState {
                 bursts: 0,
                 last_burst_at: None,
             }),
+            backup: Mutex::new(()),
             license: Mutex::new(None),
         }
     }
@@ -129,6 +131,44 @@ pub fn rearm(app: &AppHandle, dir: &Path) {
     if !to_start.is_empty() {
         let _ = start_watch(app, &st, &pst, to_start);
     }
+}
+
+pub fn start_checkpoint_scheduler(app: &AppHandle, dir: &Path) {
+    let app = app.clone();
+    let schedules = dir.join(checkpoint_schedule::SCHEDULE);
+    let journal = dir.join(checkpoint::JOURNAL);
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let app = app.clone();
+            let schedules = schedules.clone();
+            let journal = journal.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let pro = app.state::<ProState>();
+                if require_license(&pro).is_err() {
+                    return;
+                }
+                let Ok(lock) = pro.backup.try_lock() else {
+                    return;
+                };
+                let result = checkpoint_schedule::tick(
+                    &schedules,
+                    &journal,
+                    now_secs(),
+                    &mut |args, stream| {
+                        checkpoint::rclone(args, stream, |line| backup_line(&app, line))
+                    },
+                );
+                drop(lock);
+                if matches!(result, Ok(true)) {
+                    let _ = app.emit("cairn://backup-updated", ());
+                }
+            })
+            .await;
+        }
+    });
 }
 
 /// Schedules a timed relock after `minutes` — the Pro unlock timer. `s` must
@@ -383,37 +423,189 @@ pub async fn backup_run(
     remote: String,
 ) -> Result<backup::BackupResult, String> {
     require_license(&pro)?;
-    let app2 = app.clone();
-    let src = source.clone();
-    let rem = remote.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        backup::run(&source, &remote, |line| {
-            let _ = app2.emit("cairn://backup-line", line);
-        })
+    let dir = backup_dir(&state)?;
+    backup_task(app, move |app| {
+        let target = checkpoint::backup_target(
+            &dir.join(checkpoint::JOURNAL),
+            &source,
+            &remote,
+            &mut |args, stream| checkpoint::rclone(args, stream, |line| backup_line(app, line)),
+        )?;
+        let result = backup::run(&source, &target, target != remote, |line| {
+            backup_line(app, line)
+        })?;
+        backup::append_history(
+            &dir.join(HISTORY_FILE),
+            backup::BackupRecord {
+                at: now_secs(),
+                source,
+                remote: target,
+                ok: result.ok,
+                tail: result.log.clone(),
+            },
+        );
+        let _ = app.emit("cairn://backup-done", result.ok);
+        Ok(result)
     })
     .await
-    .map_err(|e| e.to_string())??;
+}
 
-    let file = state
+fn backup_dir(state: &AppState) -> Result<PathBuf, String> {
+    state
         .data_dir
         .lock()
         .unwrap()
-        .as_ref()
-        .map(|d| d.join(HISTORY_FILE));
-    if let Some(file) = file {
-        backup::append_history(
-            &file,
-            backup::BackupRecord {
-                at: now_secs(),
-                source: src,
-                remote: rem,
-                ok: res.ok,
-                tail: res.log.clone(),
-            },
-        );
-    }
-    let _ = app.emit("cairn://backup-done", res.ok);
-    Ok(res)
+        .clone()
+        .ok_or_else(|| "Backup data directory is unavailable.".into())
+}
+
+fn backup_line(app: &AppHandle, line: &str) {
+    let _ = app.emit("cairn://backup-line", line);
+}
+
+async fn backup_task<T: Send + 'static>(
+    app: AppHandle,
+    task: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pro = app.state::<ProState>();
+        let lock = pro
+            .backup
+            .try_lock()
+            .map_err(|_| "Another backup operation is running.".to_string())?;
+        let result = task(&app);
+        drop(lock);
+        let _ = app.emit("cairn://backup-updated", ());
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn backup_checkpoint_status(
+    state: State<AppState>,
+    pro: State<ProState>,
+    remote: String,
+) -> Result<Option<checkpoint::Checkpoint>, String> {
+    require_license(&pro)?;
+    checkpoint::status(&backup_dir(&state)?.join(checkpoint::JOURNAL), &remote)
+}
+
+#[tauri::command]
+pub async fn backup_checkpoint_stage(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pro: State<'_, ProState>,
+    source: String,
+    remote: String,
+) -> Result<checkpoint::Checkpoint, String> {
+    require_license(&pro)?;
+    let file = backup_dir(&state)?.join(checkpoint::JOURNAL);
+    backup_task(app, move |app| {
+        checkpoint::stage(&file, &source, &remote, &mut |args, stream| {
+            checkpoint::rclone(args, stream, |line| backup_line(app, line))
+        })
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckpointAction {
+    Keep,
+    RemovePrevious,
+    RemoveRetained,
+}
+
+#[tauri::command]
+pub async fn backup_checkpoint_finish(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pro: State<'_, ProState>,
+    remote: String,
+    action: CheckpointAction,
+    target: String,
+) -> Result<checkpoint::Checkpoint, String> {
+    require_license(&pro)?;
+    let dir = backup_dir(&state)?;
+    let file = dir.join(checkpoint::JOURNAL);
+    backup_task(app, move |app| {
+        let mut run =
+            |args: &[&str], stream| checkpoint::rclone(args, stream, |line| backup_line(app, line));
+        match action {
+            CheckpointAction::Keep => {
+                checkpoint_schedule::require_room(
+                    &dir.join(checkpoint_schedule::SCHEDULE),
+                    &file,
+                    &remote,
+                )?;
+                checkpoint::keep(&file, &remote, &target, &mut run)
+            }
+            CheckpointAction::RemovePrevious => {
+                checkpoint::approve(&file, &remote, &target, &mut run)
+            }
+            CheckpointAction::RemoveRetained => {
+                checkpoint::remove_retained(&file, &remote, &target, &mut run)
+            }
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn backup_checkpoint_schedule(
+    state: State<AppState>,
+    pro: State<ProState>,
+    remote: String,
+) -> Result<Option<checkpoint_schedule::Schedule>, String> {
+    require_license(&pro)?;
+    checkpoint_schedule::view(
+        &backup_dir(&state)?.join(checkpoint_schedule::SCHEDULE),
+        &remote,
+    )
+}
+
+#[tauri::command]
+pub async fn backup_checkpoint_configure(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pro: State<'_, ProState>,
+    settings: checkpoint_schedule::ScheduleInput,
+) -> Result<checkpoint_schedule::Schedule, String> {
+    require_license(&pro)?;
+    let dir = backup_dir(&state)?;
+    backup_task(app, move |app| {
+        let remote = checkpoint::normalize_target(&settings.remote);
+        checkpoint::require_drive(&remote, &mut |args, stream| {
+            checkpoint::rclone(args, stream, |line| backup_line(app, line))
+        })?;
+        checkpoint_schedule::configure(
+            &dir.join(checkpoint_schedule::SCHEDULE),
+            &dir.join(checkpoint::JOURNAL),
+            settings,
+            now_secs(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn backup_checkpoint_compare(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pro: State<'_, ProState>,
+    remote: String,
+    previous: Option<String>,
+) -> Result<super::checkpoint_diff::FileChanges, String> {
+    require_license(&pro)?;
+    let file = backup_dir(&state)?.join(checkpoint::JOURNAL);
+    backup_task(app, move |app| {
+        checkpoint::compare_files(&file, &remote, previous.as_deref(), &mut |args, stream| {
+            checkpoint::rclone(args, stream, |line| backup_line(app, line))
+        })
+    })
+    .await
 }
 
 #[tauri::command]
