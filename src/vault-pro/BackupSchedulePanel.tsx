@@ -43,8 +43,8 @@ export function BackupSchedulePanel({
         <h4 className="font-semibold text-fg">{t("checkpoint.scheduleTitle")}</h4>
         <p className="mt-1 text-mut">{t("checkpoint.scheduleHint")}</p>
       </div>
-      <fieldset disabled={!editable} className="flex flex-wrap items-end gap-3 disabled:opacity-50">
-        <label className="flex items-center gap-2 self-center text-fg">
+      <fieldset disabled={!editable} className="space-y-3 disabled:opacity-50">
+        <label className="flex w-fit items-center gap-2 font-medium text-fg">
           <input
             type="checkbox"
             checked={enabled}
@@ -52,30 +52,35 @@ export function BackupSchedulePanel({
           />
           {t("checkpoint.scheduleEnabled")}
         </label>
-        <label className="flex flex-col gap-1 text-mut">
-          {t("checkpoint.scheduleDays")}
-          <input
-            className={inputClass}
-            type="number"
-            min="1"
-            max="90"
-            required
-            value={interval}
-            onChange={(event) => setInterval(event.target.value)}
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-mut">
-          {t("checkpoint.scheduleMax")}
-          <input
-            className={inputClass}
-            type="number"
-            min={enabled ? 2 : 1}
-            max="20"
-            required
-            value={limit}
-            onChange={(event) => setLimit(event.target.value)}
-          />
-        </label>
+        <div className="flex flex-wrap gap-x-5 gap-y-2">
+          <label className="flex flex-wrap items-center gap-2 text-mut">
+            {t("checkpoint.scheduleDays")}
+            <input
+              className={inputClass}
+              type="number"
+              min="1"
+              max="90"
+              required
+              value={interval}
+              onChange={(event) => setInterval(event.target.value)}
+            />
+            {t("checkpoint.scheduleDaysUnit")}
+          </label>
+          <label className="flex flex-wrap items-center gap-2 text-mut">
+            {t("checkpoint.scheduleMax")}
+            <input
+              className={inputClass}
+              type="number"
+              min={enabled ? 2 : 1}
+              max="20"
+              required
+              value={limit}
+              onChange={(event) => setLimit(event.target.value)}
+            />
+            {t("checkpoint.scheduleMaxUnit")}
+          </label>
+        </div>
+        <p className="text-mut">{t("checkpoint.scheduleRetentionHelp")}</p>
         <button
           type="submit"
           disabled={!valid}
