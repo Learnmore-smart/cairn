@@ -27,6 +27,10 @@ jobs:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - name: Check Windows runner privileges and filesystem
+        run: |
+          whoami /all
+          fsutil fsinfo volumeinfo C:
       - run: pnpm test
       - name: Build Windows bundles
         env:
