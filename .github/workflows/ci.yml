@@ -26,6 +26,29 @@ jobs:
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
+      - name: Diagnose rustc std::fs::remove_file vs icacls
+        run: |
+          cat << 'EOF' > /tmp/deltest.rs
+          use std::{fs, process::Command};
+          fn main() {
+              let dir = std::env::temp_dir().join("cairn-rust-diag");
+              let _ = fs::remove_dir_all(&dir);
+              fs::create_dir_all(&dir).unwrap();
+              let f = dir.join("a.txt");
+              fs::write(&f, b"hi").unwrap();
+              let u = String::from_utf8(Command::new("whoami").output().unwrap().stdout).unwrap().trim().to_string();
+              println!("user={u}");
+              println!("icacls1={:?}", Command::new("icacls").args([dir.to_str().unwrap(), "/deny", &format!("{u}:(OI)(CI)(D,DC)")]).output().unwrap().status);
+              println!("icacls2={:?}", Command::new("icacls").args([dir.to_str().unwrap(), "/deny", &format!("{u}:(D)")]).output().unwrap().status);
+              println!("file_acl:\n{}", String::from_utf8_lossy(&Command::new("icacls").arg(&f).output().unwrap().stdout));
+              println!("remove_file={:?}", fs::remove_file(&f));
+              println!("exists_after={}", f.exists());
+              let _ = Command::new("icacls").args([dir.to_str().unwrap(), "/remove:d", &u]).output();
+              let _ = fs::remove_dir_all(&dir);
+          }
+          EOF
+          rustc /tmp/deltest.rs -o /tmp/deltest.exe
+          /tmp/deltest.exe
       - run: pnpm typecheck
       - name: Check Windows runner privileges and filesystem
         shell: pwsh
@@ -83,6 +106,29 @@ jobs:
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
+      - name: Diagnose rustc std::fs::remove_file vs icacls
+        run: |
+          cat << 'EOF' > /tmp/deltest.rs
+          use std::{fs, process::Command};
+          fn main() {
+              let dir = std::env::temp_dir().join("cairn-rust-diag");
+              let _ = fs::remove_dir_all(&dir);
+              fs::create_dir_all(&dir).unwrap();
+              let f = dir.join("a.txt");
+              fs::write(&f, b"hi").unwrap();
+              let u = String::from_utf8(Command::new("whoami").output().unwrap().stdout).unwrap().trim().to_string();
+              println!("user={u}");
+              println!("icacls1={:?}", Command::new("icacls").args([dir.to_str().unwrap(), "/deny", &format!("{u}:(OI)(CI)(D,DC)")]).output().unwrap().status);
+              println!("icacls2={:?}", Command::new("icacls").args([dir.to_str().unwrap(), "/deny", &format!("{u}:(D)")]).output().unwrap().status);
+              println!("file_acl:\n{}", String::from_utf8_lossy(&Command::new("icacls").arg(&f).output().unwrap().stdout));
+              println!("remove_file={:?}", fs::remove_file(&f));
+              println!("exists_after={}", f.exists());
+              let _ = Command::new("icacls").args([dir.to_str().unwrap(), "/remove:d", &u]).output();
+              let _ = fs::remove_dir_all(&dir);
+          }
+          EOF
+          rustc /tmp/deltest.rs -o /tmp/deltest.exe
+          /tmp/deltest.exe
       - run: pnpm typecheck
       - run: pnpm exec vitest run
       - name: Build macOS universal bundles
