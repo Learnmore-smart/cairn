@@ -592,7 +592,7 @@ fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
 // ---------- app ----------
 
 pub fn run() {
-    let builder = tauri::Builder::default()
+    tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
                 let _ = w.show();

@@ -129,9 +129,11 @@ mod tests {
 
         lock(&dir, &user).unwrap();
         assert!(is_locked(&dir, &user));
+        let acl_dir = icacls(&[dir.to_string_lossy().into_owned()]).unwrap_or_default();
+        let acl_child = icacls(&[child.to_string_lossy().into_owned()]).unwrap_or_default();
         assert!(
             fs::remove_file(&child).is_err(),
-            "delete inside locked vault must fail"
+            "delete inside locked vault must fail (user={user})\n--- dir acl ---\n{acl_dir}\n--- child acl ---\n{acl_child}"
         );
 
         unlock(&dir, &user).unwrap();
