@@ -24,9 +24,6 @@ if (!fs.existsSync(RELEASE_EXE)) {
   console.error('Release binary not found at:', RELEASE_EXE);
   process.exit(1);
 }
-if (fs.readFileSync(RELEASE_EXE).includes(Buffer.from('Cairn Pro license required'))) {
-  throw new Error('The Microsoft Store package requires the Free build.');
-}
 if (path.basename(OUT_DIR) !== 'dist-msix') throw new Error('bad OUT_DIR');
 fs.rmSync(OUT_DIR, { recursive: true, force: true });
 fs.mkdirSync(STAGING_DIR, { recursive: true });
@@ -69,7 +66,7 @@ const manifest = `<?xml version="1.0" encoding="utf-8"?>
     <DisplayName>Cairn: System Guard &amp; Backup</DisplayName>
     <PublisherDisplayName>Noah Zixin Zhang</PublisherDisplayName>
     <Logo>Assets\\StoreLogo.png</Logo>
-    <Description>Tray-resident folder protection, live memory and process monitor, and disk analyzer. Free; optional Pro upgrade at cairn.supastack.dev.</Description>
+    <Description>Tray-resident folder protection, live memory and process monitor, disk analyzer, delete watchdog, and one-way cloud backup.</Description>
   </Properties>
 
   <Dependencies>

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-msix/
 src-tauri/target/
 src-tauri/gen/
 *.local

@@ -1,6 +1,6 @@
 mod disk_scan;
+mod localhost;
 mod monitor;
-#[cfg(feature = "pro")]
 mod pro;
 mod util;
 mod vault;
@@ -31,9 +31,6 @@ const MAIN_TRAY: &str = "main";
 const AUTOSTART_ARG: &str = "--minimized";
 const VAULT_FILE: &str = "cairn-vault.json";
 const SCAN_FILE: &str = "cairn-last-scan.json";
-/// Open-core split — compile-time edition flag (`--features pro`).
-const PRO: bool = cfg!(feature = "pro");
-const FREE_VAULT_LIMIT: usize = 2;
 
 #[derive(serde::Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -46,14 +43,10 @@ struct AppCaps {
 }
 
 #[tauri::command]
-fn app_caps(state: State<AppState>) -> AppCaps {
+fn app_caps() -> AppCaps {
     AppCaps {
-        pro: PRO,
-        vault_limit: if licensed(&state) {
-            None
-        } else {
-            Some(FREE_VAULT_LIMIT)
-        },
+        pro: true,
+        vault_limit: None,
         platform: std::env::consts::OS,
     }
 }
@@ -142,21 +135,6 @@ pub struct AppState {
     scan: Mutex<ScanShared>,
     /// App data dir — home of vault/scan-history JSON files.
     data_dir: Mutex<Option<PathBuf>>,
-    /// Flipped by `license_activate` — Pro builds gate paid features on it.
-    #[cfg(feature = "pro")]
-    pub pro_active: std::sync::atomic::AtomicBool,
-}
-
-/// True when paid features are usable: free builds never, Pro builds only
-/// after a verified license key has been activated.
-fn licensed(state: &AppState) -> bool {
-    #[cfg(feature = "pro")]
-    return state.pro_active.load(std::sync::atomic::Ordering::SeqCst);
-    #[cfg(not(feature = "pro"))]
-    {
-        let _ = state;
-        return false;
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -202,6 +180,12 @@ fn system_snapshot(state: State<AppState>) -> monitor::SystemSnapshot {
 #[tauri::command]
 fn kill_processes(state: State<AppState>, pids: Vec<u32>) -> monitor::KillOutcome {
     monitor::kill_pids(&mut state.sys.lock().unwrap(), &pids)
+}
+
+#[tauri::command]
+fn localhost_processes(state: State<AppState>) -> Vec<localhost::LocalhostProcess> {
+    let listeners = localhost::listener_ports();
+    localhost::processes(&state.sys.lock().unwrap(), &listeners)
 }
 
 #[derive(Serialize, Clone)]
@@ -490,11 +474,6 @@ fn vault_add(state: State<AppState>, path: String) -> Result<Vec<vault::VaultEnt
     let mut s = state.vault.lock().unwrap();
     let key = norm(&p);
     if !s.entries.iter().any(|e| norm(Path::new(&e.path)) == key) {
-        if !licensed(&state) && s.entries.len() >= FREE_VAULT_LIMIT {
-            return Err(format!(
-                "Free Cairn protects up to {FREE_VAULT_LIMIT} folders — Cairn Pro removes the limit"
-            ));
-        }
         let locked = vault::is_locked(&p, &s.user);
         s.entries.push(vault::VaultEntry {
             path: p.to_string_lossy().into_owned(),
@@ -562,12 +541,7 @@ fn vault_unlock(
     path: String,
     minutes: Option<u64>,
 ) -> Result<vault::VaultEntry, String> {
-    // Free tier unlocks indefinitely — the timed auto-relock is Pro.
-    let minutes = if PRO {
-        Some(minutes.unwrap_or(5).clamp(1, 120))
-    } else {
-        None
-    };
+    let minutes = Some(minutes.unwrap_or(5).clamp(1, 120));
     let p = PathBuf::from(&path);
     let mut s = state.vault.lock().unwrap();
     vault::unlock(&p, &s.user)?;
@@ -582,15 +556,8 @@ fn vault_unlock(
         e.clone()
     };
 
-    let _ = &app; // the handle is only needed by the Pro relock timer
-    #[cfg(feature = "pro")]
-    {
-        if minutes.is_some() && !licensed(&state) {
-            return Err("Cairn Pro license required — activate Pro in the Vault tab".into());
-        }
-        if let Some(m) = minutes {
-            pro::commands::schedule_relock(&app, &mut s, key, p.clone(), m);
-        }
+    if let Some(m) = minutes {
+        pro::commands::schedule_relock(&app, &mut s, key, p.clone(), m);
     }
     Ok(entry)
 }
@@ -650,74 +617,41 @@ pub fn run() {
             }),
             scan: Mutex::new(ScanShared::default()),
             data_dir: Mutex::new(None),
-            #[cfg(feature = "pro")]
-            pro_active: std::sync::atomic::AtomicBool::new(false),
-        });
-    // Pro managed state (watchdog runtime) only exists in Pro builds —
-    // free builds never register it.
-    #[cfg(feature = "pro")]
-    let builder = builder.manage(pro::commands::ProState::default());
-    builder
-        .invoke_handler({
-            #[cfg(feature = "pro")]
-            {
-                tauri::generate_handler![
-                    system_snapshot,
-                    kill_processes,
-                    scan_start,
-                    scan_status,
-                    scan_home,
-                    vault_list,
-                    vault_add,
-                    vault_remove,
-                    vault_lock,
-                    vault_lock_all,
-                    vault_open,
-                    vault_unlock,
-                    pro::commands::watchdog_start,
-                    pro::commands::watchdog_stop,
-                    pro::commands::watchdog_status,
-                    pro::commands::watchdog_unwatch,
-                    pro::commands::backup_check,
-                    pro::commands::backup_remotes,
-                    pro::commands::backup_run,
-                    pro::commands::backup_history,
-                    pro::commands::backup_checkpoint_status,
-                    pro::commands::backup_checkpoint_stage,
-                    pro::commands::backup_checkpoint_finish,
-                    pro::commands::backup_checkpoint_compare,
-                    pro::commands::backup_checkpoint_schedule,
-                    pro::commands::backup_checkpoint_configure,
-                    pro::commands::license_status,
-                    pro::commands::license_activate,
-                    autostart_enabled,
-                    autostart_set,
-                    app_caps,
-                    open_url,
-                ]
-            }
-            #[cfg(not(feature = "pro"))]
-            {
-                tauri::generate_handler![
-                    system_snapshot,
-                    kill_processes,
-                    scan_start,
-                    scan_status,
-                    scan_home,
-                    vault_list,
-                    vault_add,
-                    vault_remove,
-                    vault_lock,
-                    vault_lock_all,
-                    vault_open,
-                    vault_unlock,
-                    autostart_enabled,
-                    autostart_set,
-                    app_caps,
-                    open_url,
-                ]
-            }
         })
+        .manage(pro::commands::ProState::default())
+        .invoke_handler(tauri::generate_handler![
+            system_snapshot,
+            kill_processes,
+            localhost_processes,
+            scan_start,
+            scan_status,
+            scan_home,
+            vault_list,
+            vault_add,
+            vault_remove,
+            vault_lock,
+            vault_lock_all,
+            vault_open,
+            vault_unlock,
+            pro::commands::watchdog_start,
+            pro::commands::watchdog_stop,
+            pro::commands::watchdog_status,
+            pro::commands::watchdog_unwatch,
+            pro::commands::backup_check,
+            pro::commands::backup_remotes,
+            pro::commands::backup_run,
+            pro::commands::backup_history,
+            pro::commands::backup_checkpoint_status,
+            pro::commands::backup_checkpoint_stage,
+            pro::commands::backup_checkpoint_finish,
+            pro::commands::backup_checkpoint_compare,
+            pro::commands::backup_checkpoint_schedule,
+            pro::commands::backup_checkpoint_configure,
+            autostart_enabled,
+            autostart_set,
+            app_caps,
+            open_url,
+        ])
         .setup(|app| {
             // Refresh a stale login entry so the Run command carries
             // AUTOSTART_ARG — installs enabled before the flag existed
@@ -755,12 +689,9 @@ pub fn run() {
                     }
                 }
 
-                // A running watchdog stays armed across restarts (Pro).
-                #[cfg(feature = "pro")]
-                {
-                    pro::commands::rearm(app.handle(), &dir);
-                    pro::commands::start_checkpoint_scheduler(app.handle(), &dir);
-                }
+                // A running watchdog stays armed across restarts.
+                pro::commands::rearm(app.handle(), &dir);
+                pro::commands::start_checkpoint_scheduler(app.handle(), &dir);
 
                 // Background disk picture at launch — the drive the user
                 // last scanned (or the best-guess data drive) starts

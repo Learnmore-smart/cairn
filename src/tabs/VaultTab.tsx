@@ -4,38 +4,8 @@ import { api, type AppCaps, type VaultEntry } from "../api";
 import { Section } from "../components/Section";
 import { formatCountdown } from "../format";
 import { t } from "../i18n";
-import * as pro from "../pro-sections";
-
-const PRO_URL = "https://cairn.supastack.dev";
-
-/** Locked-feature card shown in free builds — the upgrade funnel. */
-function ProGate({ title, points }: { title: string; points: string[] }) {
-  return (
-    <section className="rounded-xl border border-dashed border-accent/40 bg-accent/[0.04]">
-      <div className="flex items-center justify-between gap-3 border-b border-accent/20 px-4 py-3">
-        <h2 className="text-[13px] font-semibold text-fg">
-          {title}{" "}
-          <span className="ml-1 rounded bg-accent/15 px-1.5 py-0.5 align-middle text-[10.5px] font-semibold tracking-wide text-accent">
-            PRO
-          </span>
-        </h2>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-4 p-4">
-        <ul className="space-y-1.5 text-[12.5px] leading-relaxed text-mut">
-          {points.map((p) => (
-            <li key={p}>· {p}</li>
-          ))}
-        </ul>
-        <button
-          className="shrink-0 rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink transition-opacity hover:opacity-90"
-          onClick={() => void api.openUrl(PRO_URL).catch(() => {})}
-        >
-          {t("progate.getPro")}
-        </button>
-      </div>
-    </section>
-  );
-}
+import { BackupSection } from "../vault-pro/BackupSection";
+import { WatchdogSection } from "../vault-pro/WatchdogSection";
 
 export function VaultTab() {
   const [caps, setCaps] = useState<AppCaps | null>(null);
@@ -44,19 +14,9 @@ export function VaultTab() {
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  // While caps load we render as free — never flash Pro UI in a free build.
-  // The barrel resolves to real components only when vault-pro/ sources
-  // exist (Pro build in the private repo); the OSS export stubs them to null.
-  const WatchdogSection = pro.WatchdogSection;
-  const BackupSection = pro.BackupSection;
-  const LicenseSection = pro.LicenseSection;
-  const showPro = caps?.pro === true;
   // The ACL vault is NTFS-only — on other platforms the tab shows a
   // notice instead of controls that would only fail at runtime.
   const windows = caps?.platform === "windows";
-  // A Pro build without a verified license still obeys the free vault cap —
-  // `vaultLimit` only clears once a license is activated.
-  const licensed = showPro && caps?.vaultLimit == null;
 
   const refresh = useCallback(() => {
     api
@@ -66,19 +26,14 @@ export function VaultTab() {
   }, []);
 
   useEffect(() => {
-    const loadCaps = () =>
-      api
-        .appCaps()
-        .then(setCaps)
-        .catch(() => {});
-    void loadCaps();
+    api
+      .appCaps()
+      .then(setCaps)
+      .catch(() => {});
     api
       .autostartEnabled()
       .then(setAutostart)
       .catch(() => {});
-    const onLicense = () => void loadCaps();
-    window.addEventListener("cairn:license", onLicense);
-    return () => window.removeEventListener("cairn:license", onLicense);
   }, []);
 
   useEffect(() => {
@@ -122,11 +77,7 @@ export function VaultTab() {
         <>
           <Section
             title={t("vault.title")}
-            hint={
-              caps?.vaultLimit != null
-                ? t("vault.limitHint", { n: caps.vaultLimit })
-                : t("vault.hint")
-            }
+            hint={t("vault.hint")}
             action={
               <button
                 className="rounded-md border border-bad/50 bg-bad/10 px-3 py-1.5 text-[12.5px] font-semibold text-bad hover:bg-bad/20 disabled:opacity-40"
@@ -156,36 +107,12 @@ export function VaultTab() {
               </button>
               <button
                 className="rounded-md bg-accent px-4 py-2 text-[13px] font-semibold text-ink disabled:opacity-40"
-                disabled={
-                  !pathInput.trim() ||
-                  (caps?.vaultLimit != null && entries.length >= caps.vaultLimit)
-                }
-                title={
-                  caps?.vaultLimit != null && entries.length >= caps.vaultLimit
-                    ? t("vault.limitTooltip", { n: caps.vaultLimit })
-                    : undefined
-                }
+                disabled={!pathInput.trim()}
                 onClick={() => void addPath()}
               >
                 {t("vault.protect")}
               </button>
             </div>
-            {caps?.vaultLimit != null ? (
-              <p className="mt-1.5 text-[11.5px] text-mut/80">
-                {t("vault.used", { a: entries.length, n: caps.vaultLimit })}{" "}
-                {entries.length >= caps.vaultLimit ? (
-                  <>
-                    ·{" "}
-                    <button
-                      className="text-accent hover:underline"
-                      onClick={() => void api.openUrl(PRO_URL).catch(() => {})}
-                    >
-                      {t("vault.upgradeLink")}
-                    </button>
-                  </>
-                ) : null}
-              </p>
-            ) : null}
 
             <ul className="mt-3 space-y-2">
               {entries.length === 0 ? (
@@ -222,7 +149,7 @@ export function VaultTab() {
                           disabled={busy === e.path}
                           onClick={() => void act(e.path, () => api.vaultUnlock(e.path, 5))}
                         >
-                          {licensed ? t("vault.unlock5") : t("vault.unlock")}
+                          {t("vault.unlock5")}
                         </button>
                       ) : (
                         <button
@@ -253,29 +180,9 @@ export function VaultTab() {
             </ul>
           </Section>
 
-          {showPro && LicenseSection ? <LicenseSection /> : null}
+          <WatchdogSection />
 
-          {showPro && WatchdogSection ? (
-            <WatchdogSection />
-          ) : (
-            <ProGate
-              title={t("vault.watchdogProTitle")}
-              points={[
-                t("vault.watchdogProP1"),
-                t("vault.watchdogProP2"),
-                t("vault.watchdogProP3"),
-              ]}
-            />
-          )}
-
-          {showPro && BackupSection ? (
-            <BackupSection />
-          ) : (
-            <ProGate
-              title={t("vault.backupProTitle")}
-              points={[t("vault.backupProP1"), t("vault.backupProP2"), t("vault.backupProP3")]}
-            />
-          )}
+          <BackupSection />
         </>
       )}
 

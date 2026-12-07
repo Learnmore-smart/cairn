@@ -1,4 +1,4 @@
-//! Tauri commands + runtime wiring exclusive to the Pro edition.
+//! Tauri commands + runtime wiring for watchdog, backup, and scheduled checkpoints.
 
 use std::{
     path::{Path, PathBuf},
@@ -12,12 +12,11 @@ use std::{
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 
-use super::{backup, checkpoint, checkpoint_schedule, license, watchdog};
+use super::{backup, checkpoint, checkpoint_schedule, watchdog};
 use crate::{find_entry, norm, now_secs, AppState, VaultShared};
 
 const WATCH_FILE: &str = "cairn-watchdog.json";
 const HISTORY_FILE: &str = "cairn-backups.json";
-const LICENSE_ERR: &str = "Cairn Pro license required — activate Pro in the Vault tab";
 
 pub struct WatchShared {
     guard: Option<watchdog::WatchGuard>,
@@ -36,14 +35,11 @@ pub struct WatchStats {
     last_burst_at: Option<u64>,
 }
 
-/// Pro-only managed state (separate from `AppState` so the free edition
-/// carries no watchdog machinery).
+/// Managed watchdog + backup state.
 pub struct ProState {
     watch: Mutex<WatchShared>,
     stats: Mutex<WatchStats>,
     backup: Mutex<()>,
-    /// Verified license — `None` means Pro features stay locked.
-    license: Mutex<Option<license::LicenseInfo>>,
 }
 
 impl Default for ProState {
@@ -61,24 +57,7 @@ impl Default for ProState {
                 last_burst_at: None,
             }),
             backup: Mutex::new(()),
-            license: Mutex::new(None),
         }
-    }
-}
-
-/// Shared activation flag lives on `AppState` so free-tier commands like
-/// `vault_add` can enforce the folder cap without knowing ProState exists.
-fn set_active(state: &AppState, on: bool) {
-    state
-        .pro_active
-        .store(on, std::sync::atomic::Ordering::SeqCst);
-}
-
-fn require_license(pro: &ProState) -> Result<(), String> {
-    if pro.license.lock().unwrap().is_some() {
-        Ok(())
-    } else {
-        Err(LICENSE_ERR.into())
     }
 }
 
@@ -101,8 +80,7 @@ fn save_watch(s: &WatchShared) {
     }
 }
 
-/// Restores watchdog persistence + re-arms if it was running. Called from
-/// setup under `#[cfg(feature = "pro")]`.
+/// Restores watchdog persistence + re-arms if it was running.
 pub fn rearm(app: &AppHandle, dir: &Path) {
     let watch_file = dir.join(WATCH_FILE);
     let saved: Option<WatchFile> = std::fs::read_to_string(&watch_file)
@@ -110,8 +88,6 @@ pub fn rearm(app: &AppHandle, dir: &Path) {
         .and_then(|json| serde_json::from_str(&json).ok());
     let st = app.state::<AppState>();
     let pst = app.state::<ProState>();
-    *pst.license.lock().unwrap() = license::load(dir);
-    set_active(&st, pst.license.lock().unwrap().is_some());
     let mut to_start: Vec<PathBuf> = Vec::new();
     {
         let mut s = pst.watch.lock().unwrap();
@@ -147,9 +123,6 @@ pub fn start_checkpoint_scheduler(app: &AppHandle, dir: &Path) {
             let journal = journal.clone();
             let _ = tauri::async_runtime::spawn_blocking(move || {
                 let pro = app.state::<ProState>();
-                if require_license(&pro).is_err() {
-                    return;
-                }
                 let Ok(lock) = pro.backup.try_lock() else {
                     return;
                 };
@@ -358,7 +331,6 @@ pub fn watchdog_start(
     pro: State<ProState>,
     paths: Vec<String>,
 ) -> Result<watchdog::WatchdogStatus, String> {
-    require_license(&pro)?;
     let dirs: Vec<PathBuf> = paths
         .iter()
         .map(PathBuf::from)
@@ -418,11 +390,9 @@ pub async fn backup_remotes() -> Vec<String> {
 pub async fn backup_run(
     app: AppHandle,
     state: State<'_, AppState>,
-    pro: State<'_, ProState>,
     source: String,
     remote: String,
 ) -> Result<backup::BackupResult, String> {
-    require_license(&pro)?;
     let dir = backup_dir(&state)?;
     backup_task(app, move |app| {
         let target = checkpoint::backup_target(
@@ -485,10 +455,8 @@ async fn backup_task<T: Send + 'static>(
 #[tauri::command]
 pub fn backup_checkpoint_status(
     state: State<AppState>,
-    pro: State<ProState>,
     remote: String,
 ) -> Result<Option<checkpoint::Checkpoint>, String> {
-    require_license(&pro)?;
     checkpoint::status(&backup_dir(&state)?.join(checkpoint::JOURNAL), &remote)
 }
 
@@ -496,11 +464,9 @@ pub fn backup_checkpoint_status(
 pub async fn backup_checkpoint_stage(
     app: AppHandle,
     state: State<'_, AppState>,
-    pro: State<'_, ProState>,
     source: String,
     remote: String,
 ) -> Result<checkpoint::Checkpoint, String> {
-    require_license(&pro)?;
     let file = backup_dir(&state)?.join(checkpoint::JOURNAL);
     backup_task(app, move |app| {
         checkpoint::stage(&file, &source, &remote, &mut |args, stream| {
@@ -522,12 +488,10 @@ pub enum CheckpointAction {
 pub async fn backup_checkpoint_finish(
     app: AppHandle,
     state: State<'_, AppState>,
-    pro: State<'_, ProState>,
     remote: String,
     action: CheckpointAction,
     target: String,
 ) -> Result<checkpoint::Checkpoint, String> {
-    require_license(&pro)?;
     let dir = backup_dir(&state)?;
     let file = dir.join(checkpoint::JOURNAL);
     backup_task(app, move |app| {
@@ -556,10 +520,8 @@ pub async fn backup_checkpoint_finish(
 #[tauri::command]
 pub fn backup_checkpoint_schedule(
     state: State<AppState>,
-    pro: State<ProState>,
     remote: String,
 ) -> Result<Option<checkpoint_schedule::Schedule>, String> {
-    require_license(&pro)?;
     checkpoint_schedule::view(
         &backup_dir(&state)?.join(checkpoint_schedule::SCHEDULE),
         &remote,
@@ -570,10 +532,8 @@ pub fn backup_checkpoint_schedule(
 pub async fn backup_checkpoint_configure(
     app: AppHandle,
     state: State<'_, AppState>,
-    pro: State<'_, ProState>,
     settings: checkpoint_schedule::ScheduleInput,
 ) -> Result<checkpoint_schedule::Schedule, String> {
-    require_license(&pro)?;
     let dir = backup_dir(&state)?;
     backup_task(app, move |app| {
         let remote = checkpoint::normalize_target(&settings.remote);
@@ -594,11 +554,9 @@ pub async fn backup_checkpoint_configure(
 pub async fn backup_checkpoint_compare(
     app: AppHandle,
     state: State<'_, AppState>,
-    pro: State<'_, ProState>,
     remote: String,
     previous: Option<String>,
 ) -> Result<super::checkpoint_diff::FileChanges, String> {
-    require_license(&pro)?;
     let file = backup_dir(&state)?.join(checkpoint::JOURNAL);
     backup_task(app, move |app| {
         checkpoint::compare_files(&file, &remote, previous.as_deref(), &mut |args, stream| {
@@ -617,29 +575,4 @@ pub fn backup_history(state: State<AppState>) -> Vec<backup::BackupRecord> {
         .as_ref()
         .map(|d| backup::load_history(&d.join(HISTORY_FILE)))
         .unwrap_or_default()
-}
-
-// ---------- license ----------
-
-#[tauri::command]
-pub fn license_status(pro: State<ProState>) -> Option<license::LicenseInfo> {
-    pro.license.lock().unwrap().clone()
-}
-
-#[tauri::command]
-pub fn license_activate(
-    state: State<AppState>,
-    pro: State<ProState>,
-    key: String,
-) -> Result<license::LicenseInfo, String> {
-    let dir = state
-        .data_dir
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or_else(|| "data dir unavailable".to_string())?;
-    let info = license::activate(&dir, key.trim())?;
-    *pro.license.lock().unwrap() = Some(info.clone());
-    set_active(&state, true);
-    Ok(info)
 }

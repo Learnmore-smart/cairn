@@ -1,4 +1,4 @@
-# Codemagic pipeline for the macOS build of Cairn (free edition).
+# Codemagic pipeline for the macOS build of Cairn.
 # The Windows installer is built locally; this workflow produces the
 # universal .dmg + the signed .app.tar.gz updater artifacts on macOS.
 # Signing: create an environment group `cairn_signing` holding

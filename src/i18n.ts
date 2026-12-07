@@ -65,9 +65,22 @@ const dict = {
     "radar.colMemory": "Memory",
     "radar.killLower": "kill",
     "radar.killTitle": "Kill {count} {name} process(es)",
-    "radar.killConfirm": "Kill {count} × {name}?",
     "radar.killedWithRefused": "Killed {killed}, {refused} system-critical process(es) skipped",
     "radar.killed": "Killed {killed} process(es)",
+    "radar.killFailed": "Could not end the process",
+    "radar.localhostHeader": "LOCALHOST + NODE.JS",
+    "radar.localhostHint":
+      "Node.js apps and servers reachable on localhost. End one without touching the rest.",
+    "radar.localhostLoading": "Reading localhost processes…",
+    "radar.localhostEmpty": "No localhost servers or Node.js processes are running.",
+    "radar.localhostError": "Could not read localhost processes.",
+    "radar.localhostCount": "{n} tracked",
+    "radar.noPort": "no port",
+    "radar.nodeBadge": "Node.js",
+    "radar.systemBadge": "system",
+    "radar.systemProcessTitle": "Windows protects this process",
+    "radar.killOneTitle": "End {name} (PID {pid})",
+    "radar.ending": "ending…",
     "radar.chartAria": "Memory history",
 
     "disk.scan": "Scan",
@@ -100,8 +113,6 @@ const dict = {
       "Cairn scans the selected drive in the background — pick a different drive to switch targets. Rebuildable dev caches are tagged separately from real assets.",
 
     "vault.title": "ASSET VAULT: deny-delete ACL",
-    "vault.limitHint":
-      "Locked folders refuse deletion at the NTFS level. Free tier protects up to {n}.",
     "vault.hint":
       "Locked folders refuse deletion at the NTFS level — writes still work, but nothing inside can be deleted. Vault folders that stay static (docs, photos, archives); for folders you build in, use the watchdog + backup instead.",
     "vault.unsupported":
@@ -111,41 +122,18 @@ const dict = {
     "vault.browse": "Browse…",
     "vault.browseTitle": "Folder to protect",
     "vault.protect": "Protect",
-    "vault.used": "{a}/{n} folders used",
-    "vault.upgradeLink": "Pro removes the limit",
-    "vault.limitTooltip": "Free tier protects {n} folders. Cairn Pro removes the limit.",
     "vault.empty": "No protected folders yet.",
     "vault.locked": "LOCKED",
     "vault.unlocked": "UNLOCKED",
     "vault.openCountdown": "OPEN {n}",
     "vault.openExplorer": "{path}: open in Explorer",
     "vault.unlock5": "Unlock 5 min",
-    "vault.unlock": "Unlock",
     "vault.lockNow": "Lock now",
     "vault.remove": "Remove",
     "vault.removeTitle": "Remove from vault (unlocks first if locked)",
-    "vault.watchdogProTitle": "DELETE WATCHDOG: kill switch",
-    "vault.watchdogProP1": "Trips when a watched root loses 20+ files inside 3 seconds.",
-    "vault.watchdogProP2": "Posts a system alert, re-locks every vault folder instantly.",
-    "vault.watchdogProP3": "Suspends the runaway script before it can finish emptying the drive.",
-    "vault.backupProTitle": "CLOUD BACKUP: BYOC one-way",
-    "vault.backupProP1":
-      "Copy-only sync to your own Google Drive / OneDrive / S3 / R2 / USB drive.",
-    "vault.backupProP2":
-      "Keep older versions with regular backups. Use Google Drive checkpoints to review and retire a previous backup when you choose.",
-    "vault.backupProP3":
-      "Bring Your Own Cloud: your storage, your account, zero servers on our side.",
     "vault.system": "SYSTEM",
     "vault.systemHint": "Watchdog and vault re-locks only run while Cairn is running.",
     "vault.autostart": "Launch Cairn when I sign in to Windows (stays in the tray)",
-    "progate.getPro": "Get Cairn Pro",
-    "license.title": "CAIRN PRO LICENSE",
-    "license.hint":
-      "Paste the license key from your purchase email — Pro unlocks instantly, no account needed.",
-    "license.activate": "Activate",
-    "license.active": "Pro active — licensed to {email}",
-    "license.noKey": "No key yet?",
-    "license.buy": "Get Cairn Pro",
 
     "watchdog.title": "DELETE WATCHDOG",
     "watchdog.hint":
@@ -250,7 +238,7 @@ const dict = {
     "settings.updateError": "Update check failed. Try again later.",
     "settings.about": "ABOUT",
     "settings.aboutText":
-      "Open-source core · MIT license · Cairn Pro unlocks the kill switch, timed unlock and one-way cloud backup.",
+      "Free & open-source · MIT license · Memory radar, disk treemap, NTFS deny-delete vault, delete watchdog, and one-way rclone cloud backup.",
   },
   zh: {
     "tab.radar": "雷达",
@@ -289,9 +277,21 @@ const dict = {
     "radar.colMemory": "内存",
     "radar.killLower": "结束",
     "radar.killTitle": "结束 {count} 个 {name} 进程",
-    "radar.killConfirm": "确定结束 {count} × {name}？",
     "radar.killedWithRefused": "已结束 {killed} 个，跳过 {refused} 个系统关键进程",
     "radar.killed": "已结束 {killed} 个进程",
+    "radar.killFailed": "无法结束该进程",
+    "radar.localhostHeader": "LOCALHOST + NODE.JS",
+    "radar.localhostHint": "查看可通过 localhost 访问的 Node.js 应用和服务器，可单独结束其中一个。",
+    "radar.localhostLoading": "正在读取 localhost 进程…",
+    "radar.localhostEmpty": "当前没有运行中的 localhost 服务器或 Node.js 进程。",
+    "radar.localhostError": "无法读取 localhost 进程。",
+    "radar.localhostCount": "已跟踪 {n} 个",
+    "radar.noPort": "无端口",
+    "radar.nodeBadge": "Node.js",
+    "radar.systemBadge": "系统",
+    "radar.systemProcessTitle": "Windows 会保护此进程",
+    "radar.killOneTitle": "结束 {name}（PID {pid}）",
+    "radar.ending": "结束中…",
     "radar.chartAria": "内存历史曲线",
 
     "disk.scan": "扫描",
@@ -324,7 +324,6 @@ const dict = {
       "Cairn 会在后台自动扫描所选磁盘——切换盘符即可改扫其他驱动器。可重建的开发缓存会与重要资产分开标记。",
 
     "vault.title": "资产保险库: 拒绝删除 ACL",
-    "vault.limitHint": "锁定的文件夹在 NTFS 层面拒绝删除，免费版最多保护 {n} 个。",
     "vault.hint":
       "锁定的文件夹在 NTFS 层面拒绝删除——写入不受影响，但内部任何东西都无法删除。适合锁定不常变动的目录（文档、图片、归档）；日常编码目录请改用看门狗 + 备份。",
     "vault.unsupported":
@@ -334,38 +333,18 @@ const dict = {
     "vault.browse": "浏览…",
     "vault.browseTitle": "选择要保护的文件夹",
     "vault.protect": "保护",
-    "vault.used": "已使用 {a}/{n} 个文件夹",
-    "vault.upgradeLink": "Pro 版解除限制",
-    "vault.limitTooltip": "免费版可保护 {n} 个文件夹，Cairn Pro 解除数量限制。",
     "vault.empty": "还没有受保护的文件夹。",
     "vault.locked": "已锁定",
     "vault.unlocked": "已解锁",
     "vault.openCountdown": "已解锁 {n}",
     "vault.openExplorer": "{path}: 在资源管理器中打开",
     "vault.unlock5": "解锁 5 分钟",
-    "vault.unlock": "解锁",
     "vault.lockNow": "立即锁定",
     "vault.remove": "移除",
     "vault.removeTitle": "从保险库移除 (若已锁定会先解锁)",
-    "vault.watchdogProTitle": "删除看门狗: 紧急熔断开关",
-    "vault.watchdogProP1": "当监控根目录在 3 秒内丢失超过 20 个文件时自动触发。",
-    "vault.watchdogProP2": "弹出系统警报，并立即重新锁定所有保险库文件夹。",
-    "vault.watchdogProP3": "在失控脚本清空磁盘前紧急暂停该进程。",
-    "vault.backupProTitle": "云端备份: 自带云盘单向同步",
-    "vault.backupProP1": "仅复制的单向同步到你的 Google Drive / OneDrive / S3 / R2 或移动硬盘。",
-    "vault.backupProP2":
-      "常规备份保留旧版本。使用 Google Drive 备份检查点查看旧备份，并自行决定何时删除。",
-    "vault.backupProP3": "自带云存储: 你的空间，你的账号，我们不托管任何服务器。",
     "vault.system": "系统",
     "vault.systemHint": "看门狗与保险库重新锁定仅在 Cairn 运行时生效。",
     "vault.autostart": "登录 Windows 时启动 Cairn（驻留托盘）",
-    "progate.getPro": "获取 Cairn Pro",
-    "license.title": "CAIRN PRO 许可证",
-    "license.hint": "粘贴购买邮件中的许可证密钥 — 立即解锁 Pro，无需账户。",
-    "license.activate": "激活",
-    "license.active": "Pro 已激活 — 授权给 {email}",
-    "license.noKey": "还没有密钥？",
-    "license.buy": "获取 Cairn Pro",
 
     "watchdog.title": "删除看门狗",
     "watchdog.hint":
@@ -465,7 +444,8 @@ const dict = {
     "settings.restart": "重启以完成更新",
     "settings.updateError": "检查更新失败，请稍后重试。",
     "settings.about": "关于",
-    "settings.aboutText": "开源核心 · MIT 许可 · Cairn Pro 解锁删除熔断、限时解锁和单向云备份。",
+    "settings.aboutText":
+      "免费开源 · MIT 许可 · 包含内存雷达、磁盘空间图、NTFS 拒绝删除保险库、删除看门狗与 rclone 单向云备份。",
   },
 } as const;
 

@@ -24,6 +24,19 @@ export interface KillOutcome {
   refused: number;
 }
 
+export interface LocalhostProcess {
+  pid: number;
+  name: string;
+  memoryBytes: number;
+  cpuPct: number;
+  ports: number[];
+  /** Display-safe script/workload hint — never a raw command line. */
+  summary: string;
+  cwd: string | null;
+  isNode: boolean;
+  critical: boolean;
+}
+
 export interface SystemSnapshot {
   totalMemory: number;
   usedMemory: number;
@@ -165,7 +178,7 @@ export interface CheckpointSchedule extends CheckpointScheduleSettings {
   error: string | null;
 }
 
-/** Edition capabilities — `pro` flips watchdog/backup/vault limits on. */
+/** Capabilities reported by the backend. */
 export interface AppCaps {
   pro: boolean;
   vaultLimit: number | null;
@@ -173,16 +186,10 @@ export interface AppCaps {
   platform: string;
 }
 
-/** Verified license identity — `null` means Pro is locked. */
-export interface LicenseInfo {
-  email: string;
-  session: string;
-  iat: number;
-}
-
 export const api = {
   systemSnapshot: () => invoke<SystemSnapshot>("system_snapshot"),
   killProcesses: (pids: number[]) => invoke<KillOutcome>("kill_processes", { pids }),
+  localhostProcesses: () => invoke<LocalhostProcess[]>("localhost_processes"),
   scanStart: (path: string) => invoke<ScanStatus>("scan_start", { path }),
   scanStatus: (root: string) => invoke<ScanStatus>("scan_status", { root }),
   /** The backend's auto-scan root (last-scanned drive else biggest fixed). */
@@ -216,8 +223,6 @@ export const api = {
     invoke<CheckpointSchedule | null>("backup_checkpoint_schedule", { remote }),
   backupCheckpointConfigure: (settings: CheckpointScheduleSettings) =>
     invoke<CheckpointSchedule>("backup_checkpoint_configure", { settings }),
-  licenseStatus: () => invoke<LicenseInfo | null>("license_status"),
-  licenseActivate: (key: string) => invoke<LicenseInfo>("license_activate", { key }),
   autostartEnabled: () => invoke<boolean>("autostart_enabled"),
   autostartSet: (enabled: boolean) => invoke<boolean>("autostart_set", { enabled }),
   appCaps: () => invoke<AppCaps>("app_caps"),

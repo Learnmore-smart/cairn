@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { type KillOutcome, type SystemSnapshot } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type KillOutcome, type LocalhostProcess, type SystemSnapshot } from "../api";
 import { areaPath, linePath, sparkPoints } from "../chart";
 import { formatBytes, formatPercent } from "../format";
 import { t } from "../i18n";
@@ -80,6 +80,166 @@ function HistoryChart({ ram, swap }: { ram: number[]; swap: number[] }) {
   );
 }
 
+function useTransientNote() {
+  const [note, setNote] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const showNote = useCallback((message: string) => {
+    clearTimeout(timer.current);
+    setNote(message);
+    timer.current = setTimeout(() => setNote(null), 6000);
+  }, []);
+
+  return [note, showNote] as const;
+}
+
+function LocalhostPanel({ kill }: { kill: (pids: number[]) => Promise<string> }) {
+  const [rows, setRows] = useState<LocalhostProcess[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [endingPids, setEndingPids] = useState<number[]>([]);
+  const [note, showNote] = useTransientNote();
+
+  const refresh = useCallback(async () => {
+    try {
+      setRows(await api.localhostProcesses());
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const interval = setInterval(() => void refresh(), 4000);
+    return () => clearInterval(interval);
+  }, [refresh]);
+
+  const endOne = (proc: LocalhostProcess) => {
+    if (proc.critical || endingPids.includes(proc.pid)) return;
+    setEndingPids((pids) => [...pids, proc.pid]);
+    void kill([proc.pid])
+      .then(showNote)
+      .finally(() => {
+        setEndingPids((pids) => pids.filter((pid) => pid !== proc.pid));
+        void refresh();
+      });
+  };
+
+  return (
+    <section className="rounded-xl border border-edge bg-panel">
+      <div className="flex items-baseline justify-between gap-4 border-b border-edge px-4 py-3">
+        <div className="min-w-0">
+          <h2 className="text-[13px] font-semibold text-mut">{t("radar.localhostHeader")}</h2>
+          <p className="mt-0.5 truncate text-[12px] text-mut/80">{t("radar.localhostHint")}</p>
+        </div>
+        <span className="shrink-0 text-[12px] text-mut">
+          {note ? <span className="mr-3 text-accent">{note}</span> : null}
+          {rows ? t("radar.localhostCount", { n: rows.length }) : null}
+        </span>
+      </div>
+
+      {rows === null ? (
+        <div className="px-4 py-5 text-[13px] text-mut">
+          {loadFailed ? t("radar.localhostError") : t("radar.localhostLoading")}
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="px-4 py-5 text-[13px] text-mut">{t("radar.localhostEmpty")}</div>
+      ) : (
+        <div className="divide-y divide-edge/60">
+          {rows.map((p) => {
+            const ending = endingPids.includes(p.pid);
+            const detail = p.cwd || p.summary;
+            const showSummary = p.summary.toLowerCase() !== p.name.toLowerCase();
+            return (
+              <div key={p.pid} className="flex items-center gap-3 px-4 py-2.5 hover:bg-raise/50">
+                <div className="flex w-24 shrink-0 flex-wrap gap-1">
+                  {p.ports.length > 0 ? (
+                    <>
+                      {p.ports.slice(0, 4).map((port) => (
+                        <span
+                          key={port}
+                          className="rounded bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent tabular-nums"
+                        >
+                          :{port}
+                        </span>
+                      ))}
+                      {p.ports.length > 4 ? (
+                        <span className="px-0.5 text-[11px] text-mut">+{p.ports.length - 4}</span>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="rounded bg-raise px-1.5 py-0.5 text-[11px] text-mut">
+                      {t("radar.noPort")}
+                    </span>
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate font-mono text-[12.5px]">{p.name}</span>
+                    <span className="shrink-0 text-[11px] text-mut tabular-nums">PID {p.pid}</span>
+                    {p.isNode ? (
+                      <span className="shrink-0 rounded bg-cache/10 px-1.5 py-0.5 text-[10px] font-medium text-cache">
+                        {t("radar.nodeBadge")}
+                      </span>
+                    ) : null}
+                    {p.critical ? (
+                      <span className="shrink-0 rounded bg-bad/10 px-1.5 py-0.5 text-[10px] font-medium text-bad">
+                        {t("radar.systemBadge")}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 truncate text-[11.5px] text-mut" title={detail}>
+                    {detail}
+                  </div>
+                  {p.cwd && showSummary ? (
+                    <div
+                      className="mt-0.5 truncate font-mono text-[10.5px] text-mut/70"
+                      title={p.summary}
+                    >
+                      {p.summary}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="hidden w-12 shrink-0 text-right text-[11px] text-mut tabular-nums sm:block">
+                  {p.cpuPct > 0.4 ? `${p.cpuPct.toFixed(0)}%` : "--"}
+                </div>
+                <div className="hidden w-20 shrink-0 text-right font-medium tabular-nums md:block">
+                  {formatBytes(p.memoryBytes)}
+                </div>
+                <button
+                  className={`shrink-0 rounded px-2 py-0.5 text-[11px] ${
+                    p.critical
+                      ? "cursor-not-allowed text-mut/40"
+                      : "text-mut hover:bg-bad/20 hover:text-bad disabled:text-mut/40"
+                  }`}
+                  title={
+                    p.critical
+                      ? t("radar.systemProcessTitle")
+                      : t("radar.killOneTitle", { name: p.name, pid: p.pid })
+                  }
+                  aria-label={
+                    p.critical
+                      ? t("radar.systemProcessTitle")
+                      : t("radar.killOneTitle", { name: p.name, pid: p.pid })
+                  }
+                  disabled={p.critical || ending}
+                  onClick={() => endOne(p)}
+                >
+                  {ending ? t("radar.ending") : t("radar.killLower")}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function RadarTab({
   snap,
   history,
@@ -89,21 +249,24 @@ export function RadarTab({
   history: { ram: number[]; swap: number[] };
   onKill: (pids: number[]) => Promise<KillOutcome>;
 }) {
-  const [note, setNote] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [note, showNote] = useTransientNote();
 
-  useEffect(() => () => clearTimeout(timer.current), []);
-
-  const kill = (pids: number[]) => {
-    void onKill(pids).then((out) => {
-      clearTimeout(timer.current);
-      setNote(
-        out.refused > 0
+  const kill = useCallback(
+    async (pids: number[]) => {
+      try {
+        const out = await onKill(pids);
+        return out.refused > 0
           ? t("radar.killedWithRefused", { killed: out.killed, refused: out.refused })
-          : t("radar.killed", { killed: out.killed }),
-      );
-      timer.current = setTimeout(() => setNote(null), 6000);
-    });
+          : t("radar.killed", { killed: out.killed });
+      } catch {
+        return t("radar.killFailed");
+      }
+    },
+    [onKill],
+  );
+
+  const killWithNote = (pids: number[]) => {
+    void kill(pids).then(showNote);
   };
 
   if (!snap) {
@@ -188,6 +351,8 @@ export function RadarTab({
         </div>
       </section>
 
+      <LocalhostPanel kill={kill} />
+
       <section className="rounded-xl border border-edge bg-panel">
         <div className="flex items-baseline justify-between border-b border-edge px-4 py-3">
           <h2 className="text-[13px] font-semibold text-mut">{t("radar.processesHeader")}</h2>
@@ -237,10 +402,8 @@ export function RadarTab({
                   <button
                     className="rounded px-2 py-0.5 text-[11px] text-mut hover:bg-bad/20 hover:text-bad"
                     title={t("radar.killTitle", { count: p.count, name: p.name })}
-                    onClick={() => {
-                      if (window.confirm(t("radar.killConfirm", { count: p.count, name: p.name })))
-                        kill(p.pids);
-                    }}
+                    aria-label={t("radar.killTitle", { count: p.count, name: p.name })}
+                    onClick={() => killWithNote(p.pids)}
                   >
                     {t("radar.killLower")}
                   </button>

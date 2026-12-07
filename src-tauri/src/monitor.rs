@@ -123,6 +123,10 @@ const CRITICAL: &[&str] = &[
     "audiodg.exe",
 ];
 
+pub(crate) fn is_critical_name(lower_name: &str) -> bool {
+    CRITICAL.iter().any(|c| *c == lower_name)
+}
+
 /// Kills every pid given, except our own process and anything on the
 /// system-critical denylist. Returns what happened to each batch.
 pub fn kill_pids(sys: &mut System, pids: &[u32]) -> KillOutcome {
@@ -140,7 +144,7 @@ pub fn kill_pids(sys: &mut System, pids: &[u32]) -> KillOutcome {
         match sys.process(Pid::from_u32(pid)) {
             Some(proc_) => {
                 let name = proc_.name().to_string_lossy().to_lowercase();
-                if CRITICAL.iter().any(|c| *c == name) {
+                if is_critical_name(&name) {
                     out.refused += 1;
                 } else if proc_.kill() {
                     out.killed += 1;
