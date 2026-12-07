@@ -1,11 +1,19 @@
 {
-  "version": "0.2.4",
-  "notes": "Cairn Free 0.2.4 for Windows x64 adds a per-process localhost and Node.js tracker to the Radar and ends processes without confirmation dialogs.",
-  "pub_date": "2026-11-25T16:49:11.661Z",
+  "version": "0.3.0",
+  "notes": "Cairn 0.3.0 unifies all Pro features into free MIT open-source Cairn: unlimited protected folders, timed auto-relock, deletion watchdog, and verified mirror backups (with per-process localhost and Node.js radar tracking) across Windows and macOS.",
+  "pub_date": "2026-12-07T21:37:01.060Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWFBpYnc0Rk5td2FKd3FMM0U3UGpaNHNiSWE1UVdLVmhTWmQ2aVE4N0VGOUZ3TTZXOG1YYldTZWFGWEVtbnlVRjBIallOUzEvSXdwdlM1NWw4K281UklhQXNNMjZCNlE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NjI1MzI2CWZpbGU6Q2Fpcm5fMC4yLjRfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMi40CmFBN09iRExteWxrT2hYbEZqaWdrZ0pnQ0pmWVRMTFZQVk9xd1VXYUxBcWtoNmdPdk0vY2FUQnJEcG5CeEMxRGFNeWNPVEphb25iNnUyOGxEbWM2c0FnPT0K",
-      "url": "https://github.com/Learnmore-smart/cairn/releases/download/v0.2.4/Cairn-Setup-Windows-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWFBpYnc0Rk5td2MrN3FuV1ZidVVRb2kvQXlFbG0rTmxBeU53MDhVVGJGRVp4Y0FtWUJGRmZkb2luODJTVGo5cVE2V2ZGRjNleGwzZTZIaXN3RnBDNGZOa045MUo0dkEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Njc5NDA2CWZpbGU6Q2Fpcm4tU2V0dXAtV2luZG93cy14NjQuZXhlCXZlcnNpb246MC4zLjAKN0czb2g4QUg0eDh6MCsyN2h0ZU5xZHdFcDV2aUg4cGgrM0czazdENE5uY25iT2orN3NTSElyYzkxa0g4VjBGZTcydDdZam9rZWp2anQ4TzhzVTNxQ0E9PQo=",
+      "url": "https://github.com/Learnmore-smart/cairn/releases/download/v0.3.0/Cairn-Setup-Windows-x64.exe"
+    },
+    "darwin-aarch64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWFBpYnc0Rk5td2QrbTY3ZnJkdzdRRFdnVFZDT0w0eVh2a2k5aXB0MFg0WjBWMDlqTGNWenVvU2RSUXl1RU0yL1hXVXR1Rk44OVFYcm9FUVBkWG1UcE5JbEsvQkt4end3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Njc5NDA5CWZpbGU6Q2Fpcm4uYXBwLnRhci5negl2ZXJzaW9uOjAuMy4wCkhTM2o0SElxVWQ1K0RtQ2xXYnQvRTg4T2dUMU5ISk9IZlhrOVluR1N6M2lZajhDVlZDVXNNeUUrc2ZlN3gzTDN3SkJ4Q0NzVzN4N0tUU2w2WVVZcEJRPT0K",
+      "url": "https://github.com/Learnmore-smart/cairn/releases/download/v0.3.0/Cairn.app.tar.gz"
+    },
+    "darwin-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWFBpYnc0Rk5td2QrbTY3ZnJkdzdRRFdnVFZDT0w0eVh2a2k5aXB0MFg0WjBWMDlqTGNWenVvU2RSUXl1RU0yL1hXVXR1Rk44OVFYcm9FUVBkWG1UcE5JbEsvQkt4end3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Njc5NDA5CWZpbGU6Q2Fpcm4uYXBwLnRhci5negl2ZXJzaW9uOjAuMy4wCkhTM2o0SElxVWQ1K0RtQ2xXYnQvRTg4T2dUMU5ISk9IZlhrOVluR1N6M2lZajhDVlZDVXNNeUUrc2ZlN3gzTDN3SkJ4Q0NzVzN4N0tUU2w2WVVZcEJRPT0K",
+      "url": "https://github.com/Learnmore-smart/cairn/releases/download/v0.3.0/Cairn.app.tar.gz"
     }
   }
 }
