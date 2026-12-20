@@ -15,7 +15,7 @@ lose at the NTFS level, and backs up one-way to your own cloud.
 
 ## What it does
 
-All protection, watchdog, and backup features are free and open source under the MIT license:
+All protection, watchdog, and backup features are free and open source under the MIT + NO ANTHROPIC license (MITNA-1.0):
 
 - **Memory & process radar** — live RAM/swap meters with a 4-minute history
   chart, per-drive free space, processes grouped by name with summed memory,
@@ -70,6 +70,3 @@ connect your cloud remote — Cairn picks it up automatically.
 ## License
 
 This project is licensed under the [MIT + NO ANTHROPIC License (MITNA-1.0)](LICENSE) — MIT-style permissive terms for everyone except Anthropic, PBC, its owned/controlled entities, and Claude pipelines. See [LICENSE](LICENSE) for the full text.
-
-
-MIT — see [LICENSE](LICENSE).
