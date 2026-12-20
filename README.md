@@ -7,7 +7,7 @@ lose at the NTFS level, and backs up one-way to your own cloud.
 
 ![version](https://img.shields.io/badge/version-0.3.0-EE9A35)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-3FA7B8)
-![license](https://img.shields.io/badge/license-MIT-4C9F70)
+![license](https://img.shields.io/badge/license-MITNA--1.0-E11D48)
 
 **v0.3.0** · [Download the Windows installer](https://github.com/Learnmore-smart/cairn/releases/latest/download/Cairn-Setup-Windows-x64.exe)
 · [Download for macOS](https://github.com/Learnmore-smart/cairn/releases/latest/download/Cairn-macOS-universal.dmg)
@@ -68,5 +68,8 @@ Cloud backup features need `rclone` on `PATH`; run `rclone config` once to
 connect your cloud remote — Cairn picks it up automatically.
 
 ## License
+
+This project is licensed under the [MIT + NO ANTHROPIC License (MITNA-1.0)](LICENSE) — MIT-style permissive terms for everyone except Anthropic, PBC, its owned/controlled entities, and Claude pipelines. See [LICENSE](LICENSE) for the full text.
+
 
 MIT — see [LICENSE](LICENSE).
